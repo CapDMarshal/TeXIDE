@@ -131,6 +131,15 @@ impl ProjectSidebar {
         &self.root
     }
 
+    /// Moves keyboard focus into the sidebar tree.
+    pub fn focus(&self) {
+        if let Some(first) = self.tree_box.first_child() {
+            first.grab_focus();
+        } else {
+            self.root.grab_focus();
+        }
+    }
+
     /// Scans `dir` and updates the collapsible tree with the current `root_tex` and `active_file` badges.
     pub fn set_project(
         &self,

@@ -1,7 +1,12 @@
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 /// Supported LaTeX compiler drivers invoked via `latexmk`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, clap::ValueEnum)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, clap::ValueEnum, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
 #[allow(clippy::enum_variant_names)]
 pub enum CompilerEngine {
     #[default]
@@ -43,7 +48,8 @@ impl CompilerEngine {
 }
 
 /// Active pane visibility mode in the main window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LayoutMode {
     #[default]
     Split,

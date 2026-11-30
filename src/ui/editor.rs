@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -6,6 +6,8 @@ use gtk4::prelude::*;
 use gtk4::{gio, glib};
 use sourceview5::prelude::*;
 use thiserror::Error;
+
+use crate::lsp::texlab::CompletionCandidate;
 
 /// Errors returned by editor file I/O operations.
 #[derive(Debug, Error)]
@@ -24,12 +26,15 @@ pub enum EditorError {
     },
 }
 
-/// Self-contained `GtkSourceView 5` LaTeX editor pane with an integrated Find & Replace bar.
+/// Self-contained `GtkSourceView 5` LaTeX editor pane with Find & Replace, theme/font styling,
+/// and lightweight LSP completion popup.
 #[derive(Clone)]
 pub struct EditorPane {
     root: gtk4::Box,
     view: sourceview5::View,
     buffer: sourceview5::Buffer,
+    font_css: gtk4::CssProvider,
+    color_scheme_override: Rc<RefCell<Option<String>>>,
     search_settings: sourceview5::SearchSettings,
     search_context: sourceview5::SearchContext,
     find_revealer: gtk4::Revealer,
@@ -37,6 +42,9 @@ pub struct EditorPane {
     replace_row: gtk4::Box,
     replace_entry: gtk4::Entry,
     match_label: gtk4::Label,
+    completion_popover: gtk4::Popover,
+    completion_list: gtk4::ListBox,
+    completion_items: Rc<RefCell<Vec<CompletionCandidate>>>,
     loading: Rc<Cell<bool>>,
 }
 
@@ -49,16 +57,22 @@ impl EditorPane {
             buffer.set_language(Some(&latex_lang));
         }
         buffer.set_highlight_syntax(true);
-        apply_preferred_style_scheme(&buffer);
+
+        let color_scheme_override: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        apply_preferred_style_scheme(&buffer, None);
 
         if let Some(settings) = gtk4::Settings::default() {
             let buf_dark = buffer.clone();
+            let ov_dark = Rc::clone(&color_scheme_override);
             settings.connect_gtk_application_prefer_dark_theme_notify(move |_| {
-                apply_preferred_style_scheme(&buf_dark);
+                let ov = { ov_dark.borrow().clone() };
+                apply_preferred_style_scheme(&buf_dark, ov.as_deref());
             });
             let buf_theme = buffer.clone();
+            let ov_theme = Rc::clone(&color_scheme_override);
             settings.connect_gtk_theme_name_notify(move |_| {
-                apply_preferred_style_scheme(&buf_theme);
+                let ov = { ov_theme.borrow().clone() };
+                apply_preferred_style_scheme(&buf_theme, ov.as_deref());
             });
         }
 
@@ -74,6 +88,34 @@ impl EditorPane {
         view.set_wrap_mode(gtk4::WrapMode::WordChar);
         view.set_vexpand(true);
         view.set_hexpand(true);
+        view.add_css_class("texide-editor");
+
+        let font_css = gtk4::CssProvider::new();
+        if let Some(display) = gtk4::gdk::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &font_css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+
+        let completion_list = gtk4::ListBox::builder()
+            .selection_mode(gtk4::SelectionMode::Single)
+            .activate_on_single_click(true)
+            .build();
+        let completion_scroll = gtk4::ScrolledWindow::builder()
+            .min_content_width(260)
+            .max_content_height(220)
+            .vscrollbar_policy(gtk4::PolicyType::Automatic)
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .child(&completion_list)
+            .build();
+        let completion_popover = gtk4::Popover::builder()
+            .autohide(true)
+            .has_arrow(false)
+            .child(&completion_scroll)
+            .build();
+        completion_popover.set_parent(&view);
 
         let scrolled = gtk4::ScrolledWindow::builder()
             .hexpand(true)
@@ -164,6 +206,8 @@ impl EditorPane {
             root,
             view,
             buffer,
+            font_css,
+            color_scheme_override,
             search_settings,
             search_context,
             find_revealer,
@@ -171,6 +215,9 @@ impl EditorPane {
             replace_row,
             replace_entry,
             match_label,
+            completion_popover,
+            completion_list,
+            completion_items: Rc::new(RefCell::new(Vec::new())),
             loading: Rc::new(Cell::new(false)),
         };
 
@@ -182,7 +229,22 @@ impl EditorPane {
             &replace_btn,
             &replace_all_btn,
         );
+        pane.wire_completion_signals();
         pane
+    }
+
+    fn wire_completion_signals(&self) {
+        let pane = self.clone();
+        self.completion_list.connect_row_activated(move |_, row| {
+            let Ok(idx) = usize::try_from(row.index()) else {
+                return;
+            };
+            let candidate = { pane.completion_items.borrow().get(idx).cloned() };
+            if let Some(item) = candidate {
+                pane.insert_completion(&item);
+            }
+            pane.hide_completions();
+        });
     }
 
     fn wire_search_signals(
@@ -260,6 +322,28 @@ impl EditorPane {
         &self.buffer
     }
 
+    /// Moves keyboard focus into the `GtkSourceView 5` editor.
+    pub fn focus(&self) {
+        self.view.grab_focus();
+    }
+
+    /// Applies editor font family and point size via scoped CSS.
+    pub fn apply_font(&self, family: &str, size_pt: u16) {
+        let escaped = family.replace('"', "\\\"");
+        let css = format!(
+            ".texide-editor {{ font-family: \"{escaped}\", monospace; font-size: {size_pt}pt; }}"
+        );
+        self.font_css.load_from_string(&css);
+    }
+
+    /// Applies a `GtkSourceView 5` color scheme override, or follows system dark/light preference when `None`.
+    pub fn apply_color_scheme(&self, scheme_override: Option<&str>) {
+        {
+            *self.color_scheme_override.borrow_mut() = scheme_override.map(str::to_string);
+        }
+        apply_preferred_style_scheme(&self.buffer, scheme_override);
+    }
+
     /// Returns `true` while a programmatic buffer load is in progress.
     pub fn is_loading(&self) -> bool {
         self.loading.get()
@@ -315,13 +399,144 @@ impl EditorPane {
         self.buffer.is_modified()
     }
 
-    /// Returns the 1-based `(line, column)` of the editor's insert cursor.
+    /// Returns the 1-based `(line, column)` of the editor's insert cursor (for SyncTeX).
     pub fn cursor_position(&self) -> (u32, u32) {
         let mark = self.buffer.get_insert();
         let iter = self.buffer.iter_at_mark(&mark);
         let line = u32::try_from(iter.line().max(0)).unwrap_or(0) + 1;
         let col = u32::try_from(iter.line_offset().max(0)).unwrap_or(0) + 1;
         (line, col)
+    }
+
+    /// Returns the 0-based `(line, character)` of the insert cursor (for LSP).
+    pub fn cursor_lsp_position(&self) -> (u32, u32) {
+        let mark = self.buffer.get_insert();
+        let iter = self.buffer.iter_at_mark(&mark);
+        let line = u32::try_from(iter.line().max(0)).unwrap_or(0);
+        let col = u32::try_from(iter.line_offset().max(0)).unwrap_or(0);
+        (line, col)
+    }
+
+    /// Returns `true` when typing immediately precedes a LaTeX completion trigger (`\` or `\cmd{`).
+    pub fn should_auto_trigger_completion(&self) -> bool {
+        let mark = self.buffer.get_insert();
+        let cursor = self.buffer.iter_at_mark(&mark);
+        let mut line_start = cursor;
+        line_start.set_line_offset(0);
+        let prefix = self.buffer.text(&line_start, &cursor, false);
+        prefix.ends_with('\\')
+            || prefix.ends_with("\\cite{")
+            || prefix.ends_with("\\ref{")
+            || prefix.ends_with("\\eqref{")
+            || prefix.ends_with("\\begin{")
+            || prefix.ends_with("\\input{")
+    }
+
+    /// Displays `texlab` completion candidates anchored at the current cursor position.
+    pub fn show_completions(&self, items: &[CompletionCandidate]) {
+        if items.is_empty() {
+            self.hide_completions();
+            return;
+        }
+
+        while let Some(child) = self.completion_list.first_child() {
+            self.completion_list.remove(&child);
+        }
+
+        let stored: Vec<CompletionCandidate> = items.iter().take(25).cloned().collect();
+        for item in &stored {
+            let label = gtk4::Label::builder()
+                .label(&item.label)
+                .xalign(0.0)
+                .hexpand(true)
+                .css_classes(["monospace"])
+                .build();
+            let row_box = gtk4::Box::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .spacing(8)
+                .margin_start(8)
+                .margin_end(8)
+                .margin_top(3)
+                .margin_bottom(3)
+                .build();
+            row_box.append(&label);
+
+            if let Some(ref detail) = item.detail {
+                let detail_lbl = gtk4::Label::builder()
+                    .label(detail)
+                    .xalign(1.0)
+                    .css_classes(["caption", "dim-label"])
+                    .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .build();
+                row_box.append(&detail_lbl);
+            }
+
+            let row = gtk4::ListBoxRow::new();
+            row.set_child(Some(&row_box));
+            self.completion_list.append(&row);
+        }
+
+        {
+            *self.completion_items.borrow_mut() = stored;
+        }
+
+        let iter = self.buffer.iter_at_mark(&self.buffer.get_insert());
+        let loc = self.view.iter_location(&iter);
+        let (wx, wy) =
+            self.view
+                .buffer_to_window_coords(gtk4::TextWindowType::Widget, loc.x(), loc.y());
+        self.completion_popover
+            .set_pointing_to(Some(&gtk4::gdk::Rectangle::new(
+                wx,
+                wy + loc.height(),
+                1,
+                1,
+            )));
+        self.completion_popover.popup();
+    }
+
+    /// Hides the completion popup if currently open, returning `true` if it was visible.
+    pub fn hide_completions(&self) -> bool {
+        if !self.completion_popover.is_visible() {
+            return false;
+        }
+        self.completion_popover.popdown();
+        self.view.grab_focus();
+        true
+    }
+
+    fn insert_completion(&self, item: &CompletionCandidate) {
+        let text_to_insert = item.insert_text.as_deref().unwrap_or(&item.label);
+        let cursor = self.buffer.iter_at_mark(&self.buffer.get_insert());
+        let mut line_start = cursor;
+        line_start.set_line_offset(0);
+        let before = self.buffer.text(&line_start, &cursor, false);
+
+        // Strip trailing token chars (and optional leading `\`) already typed by the user.
+        let mut chars_to_remove = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'))
+            .count();
+
+        let remaining_len = before.chars().count().saturating_sub(chars_to_remove);
+        if text_to_insert.starts_with('\\')
+            && remaining_len > 0
+            && before.chars().nth(remaining_len - 1) == Some('\\')
+        {
+            chars_to_remove += 1;
+        }
+
+        self.buffer.begin_user_action();
+        let mut del_start = cursor;
+        if chars_to_remove > 0 {
+            del_start.backward_chars(i32::try_from(chars_to_remove).unwrap_or(0));
+            let mut del_end = cursor;
+            self.buffer.delete(&mut del_start, &mut del_end);
+        }
+        self.buffer.insert(&mut del_start, text_to_insert);
+        self.buffer.end_user_action();
+        self.view.grab_focus();
     }
 
     /// Moves the cursor to a 1-based line number and scrolls it into view.
@@ -499,8 +714,15 @@ fn prefers_dark_mode() -> bool {
     false
 }
 
-fn apply_preferred_style_scheme(buffer: &sourceview5::Buffer) {
+fn apply_preferred_style_scheme(buffer: &sourceview5::Buffer, scheme_override: Option<&str>) {
     let scheme_manager = sourceview5::StyleSchemeManager::default();
+    if let Some(id) = scheme_override
+        && let Some(scheme) = scheme_manager.scheme(id)
+    {
+        buffer.set_style_scheme(Some(&scheme));
+        return;
+    }
+
     let candidates = if prefers_dark_mode() {
         ["Adwaita-dark", "oblivion", "cobalt", "solarized-dark"]
     } else {

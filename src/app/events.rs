@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
+use crate::compiler::log_parser::Diagnostic;
 use crate::compiler::runner::{BuildRequest, BuildResult};
+use crate::lsp::texlab::CompletionCandidate;
 use crate::synctex::bridge::{
     SyncTexForwardRequest, SyncTexForwardResult, SyncTexInverseRequest, SyncTexTarget,
 };
@@ -27,6 +29,29 @@ pub enum AppCommand {
     /// Stop watching project files.
     #[expect(dead_code, reason = "Used when closing active project folder")]
     StopWatcher,
+    /// Start or restart the `texlab` LSP server for `root_dir`.
+    LspStart { root_dir: PathBuf },
+    /// Notify `texlab` that a `.tex` document was opened.
+    LspDidOpen {
+        path: PathBuf,
+        text: String,
+        version: i32,
+    },
+    /// Notify `texlab` of full-document edits.
+    LspDidChange {
+        path: PathBuf,
+        text: String,
+        version: i32,
+    },
+    /// Request autocomplete items at 0-based `(line, character)` for `path`.
+    LspRequestCompletion {
+        request_id: u64,
+        path: PathBuf,
+        line: u32,
+        character: u32,
+    },
+    /// Gracefully stop the active `texlab` LSP server.
+    LspShutdown,
     /// Terminate background workers cleanly on application exit.
     Shutdown,
 }
@@ -60,4 +85,19 @@ pub enum AppEvent {
     SyncTexError(String),
     /// Signals debounced external filesystem changes in the active project directory.
     ProjectFilesChanged { paths: Vec<PathBuf> },
+    /// Real-time diagnostics published by `texlab`.
+    LspDiagnostics {
+        file: PathBuf,
+        diagnostics: Vec<Diagnostic>,
+    },
+    /// Completion candidates returned by `texlab`.
+    LspCompletions {
+        request_id: u64,
+        items: Vec<CompletionCandidate>,
+    },
+    /// Connection status notification for `texlab` LSP.
+    LspStatusChanged {
+        connected: bool,
+        message: Option<String>,
+    },
 }

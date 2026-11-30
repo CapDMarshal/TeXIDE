@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::app::events::{AppCommand, AppEvent};
 use crate::compiler::runner::{CompilerError, export_pdf, run_build};
+use crate::lsp::texlab::TexLabClient;
 use crate::synctex::bridge::{forward_search, inverse_search};
 
 const FILE_WATCH_DEBOUNCE_MS: u64 = 500;
@@ -28,6 +29,7 @@ pub async fn run_worker(
     let mut active_cancel: Option<CancellationToken> = None;
     let mut active_task: Option<JoinHandle<()>> = None;
     let mut active_watcher: Option<(PathBuf, RecommendedWatcher)> = None;
+    let mut active_lsp: Option<(PathBuf, TexLabClient)> = None;
     let (watch_tx, mut watch_rx) = mpsc::unbounded_channel::<Vec<PathBuf>>();
     let mut pending_watch_paths: HashSet<PathBuf> = HashSet::new();
     let mut debounce_deadline: Option<tokio::time::Instant> = None;
@@ -171,9 +173,97 @@ pub async fn run_worker(
                         debounce_deadline = None;
                         file_fingerprints.clear();
                     }
+                    AppCommand::LspStart { root_dir } => {
+                        let already_running = active_lsp
+                            .as_ref()
+                            .is_some_and(|(dir, _)| dir == &root_dir);
+                        if already_running {
+                            continue;
+                        }
+                        if let Some((_, old_client)) = active_lsp.take() {
+                            old_client.shutdown();
+                        }
+                        match TexLabClient::start(&root_dir, evt_tx.clone()).await {
+                            Ok(client) => {
+                                active_lsp = Some((root_dir, client));
+                                let _ = evt_tx
+                                    .send(AppEvent::LspStatusChanged {
+                                        connected: true,
+                                        message: Some("texlab connected".to_string()),
+                                    })
+                                    .await;
+                            }
+                            Err(err) => {
+                                let _ = evt_tx
+                                    .send(AppEvent::LspStatusChanged {
+                                        connected: false,
+                                        message: Some(err.to_string()),
+                                    })
+                                    .await;
+                            }
+                        }
+                    }
+                    AppCommand::LspDidOpen {
+                        path,
+                        text,
+                        version,
+                    } => {
+                        if let Some((_, ref client)) = active_lsp
+                            && let Err(err) = client.did_open(&path, text, version)
+                        {
+                            let _ = evt_tx
+                                .send(AppEvent::LspStatusChanged {
+                                    connected: false,
+                                    message: Some(err.to_string()),
+                                })
+                                .await;
+                        }
+                    }
+                    AppCommand::LspDidChange {
+                        path,
+                        text,
+                        version,
+                    } => {
+                        if let Some((_, ref client)) = active_lsp
+                            && let Err(err) = client.did_change(&path, text, version)
+                        {
+                            let _ = evt_tx
+                                .send(AppEvent::LspStatusChanged {
+                                    connected: false,
+                                    message: Some(err.to_string()),
+                                })
+                                .await;
+                        }
+                    }
+                    AppCommand::LspRequestCompletion {
+                        request_id,
+                        path,
+                        line,
+                        character,
+                    } => {
+                        if let Some((_, ref mut client)) = active_lsp
+                            && let Err(err) =
+                                client.request_completion(request_id, &path, line, character).await
+                        {
+                            let _ = evt_tx
+                                .send(AppEvent::LspStatusChanged {
+                                    connected: false,
+                                    message: Some(err.to_string()),
+                                })
+                                .await;
+                        }
+                    }
+                    AppCommand::LspShutdown => {
+                        if let Some((_, client)) = active_lsp.take() {
+                            client.shutdown();
+                        }
+                    }
                     AppCommand::Shutdown => {
                         active_watcher = None;
                         pending_watch_paths.clear();
+                        if let Some((_, client)) = active_lsp.take() {
+                            client.shutdown();
+                        }
                         cancel_and_wait(&mut active_cancel, &mut active_task).await;
                         break;
                     }

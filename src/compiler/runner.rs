@@ -11,7 +11,8 @@ use tokio_util::sync::CancellationToken;
 static EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use crate::app::state::CompilerEngine;
-use crate::compiler::log_parser::{Diagnostic, parse_diagnostics};
+use crate::cli::ConvertArgs;
+use crate::compiler::log_parser::{Diagnostic, DiagnosticSeverity, parse_diagnostics};
 
 /// Default build timeout guard (60 seconds) against runaway/infinite LaTeX macros.
 pub const DEFAULT_BUILD_TIMEOUT_SECS: u64 = 60;
@@ -284,6 +285,153 @@ pub async fn export_pdf(source_pdf: &Path, destination_pdf: &Path) -> Result<(),
     }
 
     Ok(())
+}
+
+struct TempConvertDirGuard {
+    path: PathBuf,
+}
+
+impl TempConvertDirGuard {
+    fn new() -> Result<Self, std::io::Error> {
+        let seq = EXPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "texide-convert-{}-{nanos}-{seq}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+}
+
+impl Drop for TempConvertDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+/// Runs the purely headless `texide convert` pipeline without touching GTK4 or display servers.
+///
+/// When `args.keep_build` is `false`, intermediates are isolated in a unique temporary directory
+/// under `std::env::temp_dir()` so any existing `.build/` folder in the user's project is never
+/// touched or deleted.
+pub async fn run_headless_convert(args: &ConvertArgs) -> std::process::ExitCode {
+    use std::process::ExitCode;
+
+    if !args.input.is_file() {
+        eprintln!(
+            "error: input LaTeX file '{}' does not exist or is not a file",
+            args.input.display()
+        );
+        return ExitCode::from(2);
+    }
+
+    let abs_input = match std::fs::canonicalize(&args.input) {
+        Ok(p) => p,
+        Err(_) => match std::env::current_dir() {
+            Ok(cwd) => cwd.join(&args.input),
+            Err(err) => {
+                eprintln!("error: cannot resolve working directory: {err}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+
+    let stem = abs_input
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("output");
+    let input_dir = abs_input
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    let destination_pdf = match &args.output {
+        Some(out) if out.is_absolute() => out.clone(),
+        Some(out) => match std::env::current_dir() {
+            Ok(cwd) => cwd.join(out),
+            Err(_) => out.clone(),
+        },
+        None => input_dir.join(format!("{stem}.pdf")),
+    };
+
+    let mut _temp_guard: Option<TempConvertDirGuard> = None;
+    let build_dir_name = if args.keep_build {
+        DEFAULT_BUILD_DIR.to_string()
+    } else {
+        match TempConvertDirGuard::new() {
+            Ok(guard) => {
+                let dir_str = guard.path.to_string_lossy().into_owned();
+                _temp_guard = Some(guard);
+                dir_str
+            }
+            Err(err) => {
+                eprintln!("error: failed to create temporary build directory: {err}");
+                return ExitCode::from(1);
+            }
+        }
+    };
+
+    let request = BuildRequest {
+        build_id: 1,
+        root_tex: abs_input,
+        engine: args.engine,
+        build_dir_name,
+        timeout_secs: DEFAULT_BUILD_TIMEOUT_SECS,
+    };
+
+    match run_build(&request, CancellationToken::new()).await {
+        Ok(result) if result.success => {
+            let Some(staged_pdf) = result.pdf_path else {
+                eprintln!("error: compilation succeeded but produced no PDF artifact");
+                return ExitCode::from(1);
+            };
+            if let Err(err) = export_pdf(&staged_pdf, &destination_pdf).await {
+                eprintln!("error: {err}");
+                return ExitCode::from(1);
+            }
+            println!("{}", destination_pdf.display());
+            ExitCode::SUCCESS
+        }
+        Ok(result) => {
+            if result.diagnostics.is_empty() {
+                eprintln!(
+                    "error: latexmk failed with exit code {:?}",
+                    result.exit_code
+                );
+            } else {
+                for diag in &result.diagnostics {
+                    let level = match diag.severity {
+                        DiagnosticSeverity::Error => "ERROR",
+                        DiagnosticSeverity::Warning => "WARNING",
+                        DiagnosticSeverity::Info => "INFO",
+                    };
+                    eprintln!(
+                        "{}:{}: [{level}] {}",
+                        diag.file.display(),
+                        diag.line,
+                        diag.message
+                    );
+                }
+            }
+            ExitCode::from(1)
+        }
+        Err(CompilerError::MissingBinary(bin)) => {
+            eprintln!("error: required compiler binary '{bin}' was not found in PATH");
+            ExitCode::from(2)
+        }
+        Err(CompilerError::InvalidRootFile(path)) => {
+            eprintln!("error: invalid input file '{}'", path.display());
+            ExitCode::from(2)
+        }
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::from(1)
+        }
+    }
 }
 
 #[cfg(test)]

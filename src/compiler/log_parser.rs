@@ -9,7 +9,6 @@ use regex::Regex;
 pub enum DiagnosticSeverity {
     Error,
     Warning,
-    #[expect(dead_code, reason = "Used in Phase 5 texlab LSP info diagnostics")]
     Info,
 }
 

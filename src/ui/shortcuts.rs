@@ -14,6 +14,13 @@ pub struct ShortcutHandlers {
     pub on_layout_viewer: Box<dyn Fn() + 'static>,
     pub on_toggle_sidebar: Box<dyn Fn() + 'static>,
     pub on_forward_sync: Box<dyn Fn() + 'static>,
+    pub on_trigger_completion: Box<dyn Fn() + 'static>,
+    pub on_focus_next_pane: Box<dyn Fn() + 'static>,
+    pub on_focus_prev_pane: Box<dyn Fn() + 'static>,
+    pub on_focus_sidebar: Box<dyn Fn() + 'static>,
+    pub on_focus_editor: Box<dyn Fn() + 'static>,
+    pub on_focus_viewer: Box<dyn Fn() + 'static>,
+    pub on_focus_diagnostics: Box<dyn Fn() + 'static>,
     pub on_zoom_in: Box<dyn Fn() + 'static>,
     pub on_zoom_out: Box<dyn Fn() + 'static>,
     pub on_fit_width: Box<dyn Fn() + 'static>,
@@ -42,17 +49,44 @@ pub fn attach_window_shortcuts(window: &gtk4::ApplicationWindow, handlers: Short
         handlers.on_toggle_sidebar,
     );
     add_action_shortcut(&controller, "<Control>j", handlers.on_forward_sync);
+    add_action_shortcut(
+        &controller,
+        "<Control>space",
+        handlers.on_trigger_completion,
+    );
+    add_action_shortcut(&controller, "F6", handlers.on_focus_next_pane);
+    add_action_shortcut(&controller, "<Shift>F6", handlers.on_focus_prev_pane);
+    add_multi_shortcut(
+        &controller,
+        &["<Control><Shift>exclam", "<Control><Shift>1"],
+        handlers.on_focus_sidebar,
+    );
+    add_multi_shortcut(
+        &controller,
+        &["<Control><Shift>at", "<Control><Shift>2"],
+        handlers.on_focus_editor,
+    );
+    add_multi_shortcut(
+        &controller,
+        &["<Control><Shift>numbersign", "<Control><Shift>3"],
+        handlers.on_focus_viewer,
+    );
+    add_multi_shortcut(
+        &controller,
+        &["<Control><Shift>dollar", "<Control><Shift>4"],
+        handlers.on_focus_diagnostics,
+    );
     add_action_shortcut(&controller, "<Control>minus", handlers.on_zoom_out);
     add_action_shortcut(&controller, "<Control>0", handlers.on_fit_width);
     add_action_shortcut(&controller, "<Control>f", handlers.on_find);
     add_action_shortcut(&controller, "<Control>h", handlers.on_replace);
 
     // Support both `Ctrl+=` (unshifted) and `Ctrl++` (shifted) for Zoom In.
-    let zoom_in_rc = std::rc::Rc::new(handlers.on_zoom_in);
-    for accel in ["<Control>equal", "<Control>plus", "<Control>KP_Add"] {
-        let cb = std::rc::Rc::clone(&zoom_in_rc);
-        add_action_shortcut(&controller, accel, Box::new(move || cb()));
-    }
+    add_multi_shortcut(
+        &controller,
+        &["<Control>equal", "<Control>plus", "<Control>KP_Add"],
+        handlers.on_zoom_in,
+    );
 
     if let Some(trigger) = gtk4::ShortcutTrigger::parse_string("Escape") {
         let on_escape = handlers.on_escape;
@@ -67,6 +101,18 @@ pub fn attach_window_shortcuts(window: &gtk4::ApplicationWindow, handlers: Short
     }
 
     window.add_controller(controller);
+}
+
+fn add_multi_shortcut(
+    controller: &gtk4::ShortcutController,
+    accels: &[&str],
+    callback: Box<dyn Fn() + 'static>,
+) {
+    let shared = std::rc::Rc::new(callback);
+    for accel in accels {
+        let cb = std::rc::Rc::clone(&shared);
+        add_action_shortcut(controller, accel, Box::new(move || cb()));
+    }
 }
 
 fn add_action_shortcut(

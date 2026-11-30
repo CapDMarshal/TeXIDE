@@ -1,6 +1,7 @@
 mod app;
 mod cli;
 mod compiler;
+mod lsp;
 mod pdf;
 mod synctex;
 mod ui;
@@ -11,6 +12,7 @@ use clap::Parser;
 use gtk4::gio;
 use gtk4::prelude::*;
 
+use crate::app::config::AppConfig;
 use crate::app::events::{AppCommand, AppEvent};
 use crate::app::state::LayoutMode;
 use crate::cli::{Cli, Commands};
@@ -24,17 +26,26 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
 
     if let Some(Commands::Convert(args)) = cli.command {
-        eprintln!(
-            "texide convert ({:?} -> {:?}): headless conversion will be enabled in Phase 5.",
-            args.input, args.engine
-        );
-        return ExitCode::from(2);
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_io()
+            .enable_time()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(err) => {
+                eprintln!("error: failed to initialize headless runtime: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        return runtime.block_on(compiler::runner::run_headless_convert(&args));
     }
+
+    let (config, config_warning) = AppConfig::load_or_default();
 
     let (layout_mode, initial_file) = if let Some(view_file) = cli.view {
         (LayoutMode::ViewerOnly, Some(view_file))
     } else {
-        (LayoutMode::Split, cli.input)
+        (config.default_layout_mode, cli.input)
     };
 
     // Dedicated Tokio runtime for non-blocking background workers.
@@ -61,12 +72,19 @@ fn main() -> ExitCode {
 
     let cmd_tx_activate = cmd_tx.clone();
     let evt_rx_cell = std::cell::RefCell::new(Some(evt_rx));
+    let config_cell = std::cell::RefCell::new(Some((config, config_warning)));
     application.connect_activate(move |app| {
         if let Some(rx) = evt_rx_cell.borrow_mut().take() {
+            let (cfg, warn) = config_cell
+                .borrow_mut()
+                .take()
+                .unwrap_or_else(|| (AppConfig::default(), None));
             MainWindow::build(
                 app,
                 initial_file.clone(),
                 layout_mode,
+                cfg,
+                warn,
                 cmd_tx_activate.clone(),
                 rx,
             );

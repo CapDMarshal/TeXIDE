@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
 
+use crate::app::config::AppConfig;
 use crate::app::events::{AppCommand, AppEvent};
 use crate::app::state::{AppState, BuildStatus, CompilerEngine, LayoutMode};
 use crate::app::worker::is_compilable_project_file;
@@ -17,11 +18,19 @@ use crate::ui::pdf_view::PdfViewerPane;
 use crate::ui::shortcuts::{ShortcutHandlers, attach_window_shortcuts};
 use crate::ui::sidebar::{ProjectSidebar, is_editable_source_file};
 
-const AUTO_COMPILE_DEBOUNCE_MS: u64 = 500;
 const SELF_SAVE_WATCH_SUPPRESS_MS: u64 = 1500;
 const DEFAULT_SIDEBAR_WIDTH: i32 = 260;
 
-/// Thin GTK4 layout coordinator managing HeaderBar, Sidebar, Paned workspace, PDF preview, and worker events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FocusPane {
+    Sidebar = 0,
+    Editor = 1,
+    Viewer = 2,
+    Diagnostics = 3,
+}
+
+/// Thin GTK4 layout coordinator managing HeaderBar, Sidebar, Paned workspace, PDF preview,
+/// Preferences, LSP wiring, and full keyboard focus traversal.
 #[derive(Clone)]
 pub struct MainWindow {
     window: gtk4::ApplicationWindow,
@@ -37,6 +46,8 @@ pub struct MainWindow {
     diag_toggle_btn: gtk4::ToggleButton,
     quick_export_btn: gtk4::Button,
     auto_export_btn: gtk4::ToggleButton,
+    auto_compile_btn: gtk4::ToggleButton,
+    engine_dropdown: gtk4::DropDown,
     split_btn: gtk4::ToggleButton,
     editor_only_btn: gtk4::ToggleButton,
     viewer_only_btn: gtk4::ToggleButton,
@@ -44,30 +55,40 @@ pub struct MainWindow {
     syncing_sidebar: Rc<Cell<bool>>,
     saved_sidebar_width: Rc<Cell<i32>>,
     last_internal_save: Rc<Cell<Option<Instant>>>,
+    doc_version: Rc<Cell<i32>>,
+    lsp_completion_seq: Rc<Cell<u64>>,
+    focused_pane: Rc<Cell<FocusPane>>,
+    config: Rc<RefCell<AppConfig>>,
     state: Rc<RefCell<AppState>>,
     cmd_tx: async_channel::Sender<AppCommand>,
     debounce_source: Rc<RefCell<Option<glib::SourceId>>>,
 }
 
 impl MainWindow {
-    /// Builds and shows the main TeXIDE window wired to the background Tokio worker channels.
+    /// Builds and shows the main TeXIDE window wired to config and background worker channels.
     pub fn build(
         app: &gtk4::Application,
         initial_file: Option<PathBuf>,
         layout_mode: LayoutMode,
+        initial_config: AppConfig,
+        config_warning: Option<String>,
         cmd_tx: async_channel::Sender<AppCommand>,
         evt_rx: async_channel::Receiver<AppEvent>,
     ) {
-        let state = Rc::new(RefCell::new(AppState::new(
-            layout_mode,
-            initial_file.clone(),
-        )));
-        let (initial_engine_idx, initial_auto_compile) = {
-            let st = state.borrow();
-            (st.engine.dropdown_index(), st.auto_compile)
-        };
+        let mut initial_state = AppState::new(layout_mode, initial_file.clone());
+        initial_state.engine = initial_config.default_engine;
+        initial_state.auto_compile = initial_config.auto_compile;
+        initial_state.auto_export_pdf = initial_config.auto_export_pdf;
+
+        let state = Rc::new(RefCell::new(initial_state));
+        let config = Rc::new(RefCell::new(initial_config.clone()));
 
         let editor = EditorPane::new();
+        editor.apply_font(
+            &initial_config.editor_font_family,
+            initial_config.editor_font_size_pt,
+        );
+        editor.apply_color_scheme(initial_config.color_scheme.as_deref());
 
         let status_label = gtk4::Label::builder()
             .label("Ready")
@@ -99,7 +120,6 @@ impl MainWindow {
             .tooltip_text("Save file as... (Ctrl+Shift+S)")
             .build();
 
-        // Segmented layout mode selector (Split / Editor / Viewer).
         let split_btn = gtk4::ToggleButton::builder()
             .label("Split")
             .tooltip_text("Split view (Ctrl+1)")
@@ -132,13 +152,13 @@ impl MainWindow {
             .visible(false)
             .build();
         let engine_dropdown = gtk4::DropDown::from_strings(&["pdflatex", "xelatex", "lualatex"]);
-        engine_dropdown.set_selected(initial_engine_idx);
+        engine_dropdown.set_selected(initial_config.default_engine.dropdown_index());
         engine_dropdown.set_tooltip_text(Some("Select LaTeX compiler engine"));
 
         let auto_compile_btn = gtk4::ToggleButton::builder()
             .label("Auto")
-            .active(initial_auto_compile)
-            .tooltip_text("Toggle debounced auto-compile on edit (500 ms)")
+            .active(initial_config.auto_compile)
+            .tooltip_text("Toggle debounced auto-compile on edit")
             .build();
 
         let quick_export_btn = gtk4::Button::builder()
@@ -151,7 +171,7 @@ impl MainWindow {
             .build();
         let auto_export_btn = gtk4::ToggleButton::builder()
             .label("Auto-Export")
-            .active(false)
+            .active(initial_config.auto_export_pdf)
             .tooltip_text(
                 "Automatically export PDF to custom output path after each successful build",
             )
@@ -167,7 +187,12 @@ impl MainWindow {
         let diag_toggle_btn = gtk4::ToggleButton::builder()
             .label("Diagnostics")
             .active(false)
-            .tooltip_text("Toggle build diagnostics panel")
+            .tooltip_text("Toggle build & LSP diagnostics panel")
+            .build();
+
+        let prefs_btn = gtk4::MenuButton::builder()
+            .icon_name("preferences-system-symbolic")
+            .tooltip_text("Preferences (~/.config/texide/config.toml)")
             .build();
 
         let header = gtk4::HeaderBar::new();
@@ -177,6 +202,7 @@ impl MainWindow {
         header.pack_start(&save_as_btn);
         header.set_title_widget(Some(&layout_box));
 
+        header.pack_end(&prefs_btn);
         header.pack_end(&diag_toggle_btn);
         header.pack_end(&auto_export_btn);
         header.pack_end(&export_box);
@@ -292,6 +318,8 @@ impl MainWindow {
             diag_toggle_btn,
             quick_export_btn,
             auto_export_btn,
+            auto_compile_btn,
+            engine_dropdown,
             split_btn,
             editor_only_btn,
             viewer_only_btn,
@@ -299,6 +327,10 @@ impl MainWindow {
             syncing_sidebar: Rc::new(Cell::new(false)),
             saved_sidebar_width: Rc::new(Cell::new(DEFAULT_SIDEBAR_WIDTH)),
             last_internal_save: Rc::new(Cell::new(None)),
+            doc_version: Rc::new(Cell::new(1)),
+            lsp_completion_seq: Rc::new(Cell::new(0)),
+            focused_pane: Rc::new(Cell::new(FocusPane::Editor)),
+            config,
             state,
             cmd_tx,
             debounce_source: Rc::new(RefCell::new(None)),
@@ -306,13 +338,12 @@ impl MainWindow {
 
         *controller_slot.borrow_mut() = Some(controller.clone());
 
+        controller.build_preferences_popover(&prefs_btn);
         controller.wire_signals(
             &open_btn,
             &save_btn,
             &save_as_btn,
             &build_btn,
-            &engine_dropdown,
-            &auto_compile_btn,
             &export_as_btn,
         );
         controller.spawn_event_pump(evt_rx);
@@ -320,6 +351,11 @@ impl MainWindow {
         controller.load_initial_file(initial_file);
         controller.refresh_export_tooltip();
         controller.refresh_title();
+
+        if let Some(warn) = config_warning {
+            controller.set_status(&warn);
+        }
+
         controller.window.present();
 
         // In --view mode, immediately display any staged PDF in .build/ and trigger a fresh build.
@@ -332,15 +368,157 @@ impl MainWindow {
         }
     }
 
-    #[expect(clippy::too_many_arguments)]
+    fn build_preferences_popover(&self, prefs_btn: &gtk4::MenuButton) {
+        let cfg = { self.config.borrow().clone() };
+
+        let engine_dd = gtk4::DropDown::from_strings(&["pdflatex", "xelatex", "lualatex"]);
+        engine_dd.set_selected(cfg.default_engine.dropdown_index());
+
+        let layout_dd = gtk4::DropDown::from_strings(&["Split", "Editor-Only", "Viewer-Only"]);
+        layout_dd.set_selected(match cfg.default_layout_mode {
+            LayoutMode::Split => 0,
+            LayoutMode::EditorOnly => 1,
+            LayoutMode::ViewerOnly => 2,
+        });
+
+        let font_entry = gtk4::Entry::builder()
+            .text(&cfg.editor_font_family)
+            .width_chars(18)
+            .build();
+        let font_size_spin = gtk4::SpinButton::with_range(8.0, 36.0, 1.0);
+        font_size_spin.set_value(f64::from(cfg.editor_font_size_pt));
+
+        let debounce_spin = gtk4::SpinButton::with_range(150.0, 5000.0, 50.0);
+        debounce_spin.set_value(cfg.auto_compile_debounce_ms as f64);
+
+        let scheme_entry = gtk4::Entry::builder()
+            .text(cfg.color_scheme.as_deref().unwrap_or(""))
+            .placeholder_text("System default (e.g. Adwaita-dark)")
+            .width_chars(18)
+            .build();
+
+        let auto_compile_chk = gtk4::CheckButton::builder()
+            .label("Auto-Compile on edit")
+            .active(cfg.auto_compile)
+            .build();
+        let auto_export_chk = gtk4::CheckButton::builder()
+            .label("Auto-Export PDF to custom path")
+            .active(cfg.auto_export_pdf)
+            .build();
+        let lsp_chk = gtk4::CheckButton::builder()
+            .label("Enable texlab LSP")
+            .active(cfg.enable_texlab_lsp)
+            .build();
+
+        let save_prefs_btn = gtk4::Button::builder()
+            .label("Save Preferences")
+            .css_classes(["suggested-action"])
+            .build();
+
+        let grid = gtk4::Grid::builder()
+            .row_spacing(8)
+            .column_spacing(12)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(12)
+            .margin_end(12)
+            .build();
+
+        let add_row = |row: i32, label_text: &str, widget: &gtk4::Widget| {
+            let lbl = gtk4::Label::builder().label(label_text).xalign(0.0).build();
+            grid.attach(&lbl, 0, row, 1, 1);
+            grid.attach(widget, 1, row, 1, 1);
+        };
+
+        add_row(0, "Default Engine", engine_dd.upcast_ref());
+        add_row(1, "Default Layout", layout_dd.upcast_ref());
+        add_row(2, "Editor Font", font_entry.upcast_ref());
+        add_row(3, "Font Size (pt)", font_size_spin.upcast_ref());
+        add_row(4, "Debounce (ms)", debounce_spin.upcast_ref());
+        add_row(5, "Color Scheme", scheme_entry.upcast_ref());
+        grid.attach(&auto_compile_chk, 0, 6, 2, 1);
+        grid.attach(&auto_export_chk, 0, 7, 2, 1);
+        grid.attach(&lsp_chk, 0, 8, 2, 1);
+        grid.attach(&save_prefs_btn, 0, 9, 2, 1);
+
+        let popover = gtk4::Popover::builder().child(&grid).build();
+        prefs_btn.set_popover(Some(&popover));
+
+        let this = self.clone();
+        let pop_clone = popover.clone();
+        save_prefs_btn.connect_clicked(move |_| {
+            let scheme_txt = scheme_entry.text().trim().to_string();
+            let updated = AppConfig {
+                default_engine: CompilerEngine::from_dropdown_index(engine_dd.selected()),
+                editor_font_family: font_entry.text().trim().to_string(),
+                editor_font_size_pt: font_size_spin.value().round().clamp(8.0, 36.0) as u16,
+                auto_compile: auto_compile_chk.is_active(),
+                auto_compile_debounce_ms: debounce_spin.value().round().clamp(150.0, 5000.0) as u64,
+                default_layout_mode: match layout_dd.selected() {
+                    1 => LayoutMode::EditorOnly,
+                    2 => LayoutMode::ViewerOnly,
+                    _ => LayoutMode::Split,
+                },
+                color_scheme: if scheme_txt.is_empty() {
+                    None
+                } else {
+                    Some(scheme_txt)
+                },
+                enable_texlab_lsp: lsp_chk.is_active(),
+                auto_export_pdf: auto_export_chk.is_active(),
+            };
+
+            this.apply_config_live(&updated);
+            match updated.save() {
+                Ok(path) => {
+                    this.set_status(&format!("Saved preferences to {}", path.display()));
+                }
+                Err(err) => {
+                    this.set_status(&format!("Failed to save preferences: {err}"));
+                }
+            }
+            pop_clone.popdown();
+        });
+    }
+
+    fn apply_config_live(&self, updated: &AppConfig) {
+        let was_lsp_enabled = { self.config.borrow().enable_texlab_lsp };
+        {
+            *self.config.borrow_mut() = updated.clone();
+        }
+        {
+            let mut st = self.state.borrow_mut();
+            st.engine = updated.default_engine;
+            st.auto_compile = updated.auto_compile;
+            st.auto_export_pdf = updated.auto_export_pdf;
+        }
+        self.engine_dropdown
+            .set_selected(updated.default_engine.dropdown_index());
+        self.auto_compile_btn.set_active(updated.auto_compile);
+        self.auto_export_btn.set_active(updated.auto_export_pdf);
+        self.editor
+            .apply_font(&updated.editor_font_family, updated.editor_font_size_pt);
+        self.editor
+            .apply_color_scheme(updated.color_scheme.as_deref());
+
+        if updated.enable_texlab_lsp && !was_lsp_enabled {
+            let dir_opt = { self.state.borrow().project_dir.clone() };
+            if let Some(dir) = dir_opt {
+                let _ = self.cmd_tx.try_send(AppCommand::LspStart { root_dir: dir });
+            }
+        } else if !updated.enable_texlab_lsp && was_lsp_enabled {
+            let _ = self.cmd_tx.try_send(AppCommand::LspShutdown);
+            let (errors, warnings) = self.diagnostics.clear_lsp_diagnostics();
+            self.update_diagnostics_badge(errors, warnings);
+        }
+    }
+
     fn wire_signals(
         &self,
         open_btn: &gtk4::Button,
         save_btn: &gtk4::Button,
         save_as_btn: &gtk4::Button,
         build_btn: &gtk4::Button,
-        engine_dropdown: &gtk4::DropDown,
-        auto_compile_btn: &gtk4::ToggleButton,
         export_as_btn: &gtk4::Button,
     ) {
         let this = self.clone();
@@ -359,6 +537,10 @@ impl MainWindow {
         self.editor.buffer().connect_changed(move |_| {
             if this.editor.is_loading() {
                 return;
+            }
+            this.notify_lsp_did_change();
+            if this.editor.should_auto_trigger_completion() {
+                this.request_lsp_completion();
             }
             this.schedule_auto_compile();
         });
@@ -384,7 +566,7 @@ impl MainWindow {
         });
 
         let this = self.clone();
-        engine_dropdown.connect_selected_notify(move |dd| {
+        self.engine_dropdown.connect_selected_notify(move |dd| {
             let engine = CompilerEngine::from_dropdown_index(dd.selected());
             {
                 this.state.borrow_mut().engine = engine;
@@ -393,7 +575,7 @@ impl MainWindow {
         });
 
         let this = self.clone();
-        auto_compile_btn.connect_toggled(move |btn| {
+        self.auto_compile_btn.connect_toggled(move |btn| {
             let active = btn.is_active();
             {
                 this.state.borrow_mut().auto_compile = active;
@@ -492,6 +674,13 @@ impl MainWindow {
         let viewer_cb = self.clone();
         let sidebar_cb = self.clone();
         let fwd_sync_cb = self.clone();
+        let comp_cb = self.clone();
+        let next_pane_cb = self.clone();
+        let prev_pane_cb = self.clone();
+        let focus_sb_cb = self.clone();
+        let focus_ed_cb = self.clone();
+        let focus_vw_cb = self.clone();
+        let focus_dg_cb = self.clone();
         let zoom_in_cb = self.clone();
         let zoom_out_cb = self.clone();
         let fit_width_cb = self.clone();
@@ -520,12 +709,23 @@ impl MainWindow {
                     sidebar_cb.set_sidebar_visible(next);
                 }),
                 on_forward_sync: Box::new(move || fwd_sync_cb.dispatch_forward_sync()),
+                on_trigger_completion: Box::new(move || comp_cb.request_lsp_completion()),
+                on_focus_next_pane: Box::new(move || next_pane_cb.cycle_focus(true)),
+                on_focus_prev_pane: Box::new(move || prev_pane_cb.cycle_focus(false)),
+                on_focus_sidebar: Box::new(move || focus_sb_cb.focus_pane(FocusPane::Sidebar)),
+                on_focus_editor: Box::new(move || focus_ed_cb.focus_pane(FocusPane::Editor)),
+                on_focus_viewer: Box::new(move || focus_vw_cb.focus_pane(FocusPane::Viewer)),
+                on_focus_diagnostics: Box::new(move || {
+                    focus_dg_cb.focus_pane(FocusPane::Diagnostics)
+                }),
                 on_zoom_in: Box::new(move || zoom_in_cb.pdf_view.zoom_in()),
                 on_zoom_out: Box::new(move || zoom_out_cb.pdf_view.zoom_out()),
                 on_fit_width: Box::new(move || fit_width_cb.pdf_view.set_fit_width()),
                 on_find: Box::new(move || find_cb.editor.show_find(false)),
                 on_replace: Box::new(move || replace_cb.editor.show_find(true)),
-                on_escape: Box::new(move || escape_cb.editor.hide_find()),
+                on_escape: Box::new(move || {
+                    escape_cb.editor.hide_completions() || escape_cb.editor.hide_find()
+                }),
             },
         );
 
@@ -551,6 +751,69 @@ impl MainWindow {
             });
             glib::Propagation::Stop
         });
+    }
+
+    fn cycle_focus(&self, forward: bool) {
+        let panes = [
+            FocusPane::Sidebar,
+            FocusPane::Editor,
+            FocusPane::Viewer,
+            FocusPane::Diagnostics,
+        ];
+        let current = self.focused_pane.get();
+        let cur_idx = panes.iter().position(|&p| p == current).unwrap_or(1);
+
+        let layout = { self.state.borrow().layout_mode };
+        let is_pane_reachable = |pane: FocusPane| -> bool {
+            match pane {
+                FocusPane::Sidebar => true,
+                FocusPane::Editor => layout != LayoutMode::ViewerOnly,
+                FocusPane::Viewer => layout != LayoutMode::EditorOnly,
+                FocusPane::Diagnostics => layout != LayoutMode::ViewerOnly,
+            }
+        };
+
+        for offset in 1..=panes.len() {
+            let next_idx = if forward {
+                (cur_idx + offset) % panes.len()
+            } else {
+                (cur_idx + panes.len() - offset) % panes.len()
+            };
+            let candidate = panes[next_idx];
+            if is_pane_reachable(candidate) {
+                self.focus_pane(candidate);
+                return;
+            }
+        }
+    }
+
+    fn focus_pane(&self, pane: FocusPane) {
+        self.focused_pane.set(pane);
+        let layout = { self.state.borrow().layout_mode };
+        match pane {
+            FocusPane::Sidebar => {
+                self.set_sidebar_visible(true);
+                self.sidebar.focus();
+            }
+            FocusPane::Editor => {
+                if layout == LayoutMode::ViewerOnly {
+                    self.apply_layout_mode(LayoutMode::Split);
+                }
+                self.editor.focus();
+            }
+            FocusPane::Viewer => {
+                if layout == LayoutMode::EditorOnly {
+                    self.apply_layout_mode(LayoutMode::Split);
+                }
+                self.pdf_view.focus();
+            }
+            FocusPane::Diagnostics => {
+                if layout == LayoutMode::ViewerOnly {
+                    self.apply_layout_mode(LayoutMode::Split);
+                }
+                self.diagnostics.focus();
+            }
+        }
     }
 
     fn set_sidebar_visible(&self, visible: bool) {
@@ -834,18 +1097,90 @@ impl MainWindow {
                 };
 
                 if should_rebuild {
-                    // Reload active buffer from disk only if it has no unsaved local edits.
-                    // The state borrow above has already dropped before calling `load_file`.
                     if !self.editor.is_modified()
                         && let Some(active) = active_file
                         && paths.iter().any(|p| paths_equivalent(p, &active))
                     {
                         let _ = self.editor.load_file(&active);
+                        self.notify_lsp_did_open(&active);
                     }
                     self.dispatch_build();
                 }
             }
+            AppEvent::LspDiagnostics { file, diagnostics } => {
+                let (errors, warnings) = self.diagnostics.set_lsp_diagnostics(&file, &diagnostics);
+                self.update_diagnostics_badge(errors, warnings);
+            }
+            AppEvent::LspCompletions { request_id, items } => {
+                if request_id == self.lsp_completion_seq.get() {
+                    self.editor.show_completions(&items);
+                }
+            }
+            AppEvent::LspStatusChanged { connected, message } => {
+                if !connected {
+                    if let Some(msg) = message {
+                        self.set_status(&format!("LSP: {msg}"));
+                    }
+                } else if let Some(active) = { self.state.borrow().active_file.clone() } {
+                    self.notify_lsp_did_open(&active);
+                }
+            }
         }
+    }
+
+    fn notify_lsp_did_open(&self, path: &Path) {
+        let enabled = { self.config.borrow().enable_texlab_lsp };
+        if !enabled || !is_editable_source_file(path) {
+            return;
+        }
+        let ver = self.doc_version.get().saturating_add(1);
+        self.doc_version.set(ver);
+        let _ = self.cmd_tx.try_send(AppCommand::LspDidOpen {
+            path: path.to_path_buf(),
+            text: self.editor.text(),
+            version: ver,
+        });
+    }
+
+    fn notify_lsp_did_change(&self) {
+        let enabled = { self.config.borrow().enable_texlab_lsp };
+        if !enabled {
+            return;
+        }
+        let active_opt = { self.state.borrow().active_file.clone() };
+        let Some(path) = active_opt else {
+            return;
+        };
+        if !is_editable_source_file(&path) {
+            return;
+        }
+        let ver = self.doc_version.get().saturating_add(1);
+        self.doc_version.set(ver);
+        let _ = self.cmd_tx.try_send(AppCommand::LspDidChange {
+            path,
+            text: self.editor.text(),
+            version: ver,
+        });
+    }
+
+    fn request_lsp_completion(&self) {
+        let enabled = { self.config.borrow().enable_texlab_lsp };
+        if !enabled {
+            return;
+        }
+        let active_opt = { self.state.borrow().active_file.clone() };
+        let Some(path) = active_opt else {
+            return;
+        };
+        let req_id = self.lsp_completion_seq.get().saturating_add(1);
+        self.lsp_completion_seq.set(req_id);
+        let (line, character) = self.editor.cursor_lsp_position();
+        let _ = self.cmd_tx.try_send(AppCommand::LspRequestCompletion {
+            request_id: req_id,
+            path,
+            line,
+            character,
+        });
     }
 
     fn dispatch_forward_sync(&self) {
@@ -960,14 +1295,13 @@ impl MainWindow {
 
         self.cancel_debounce_timer();
 
+        let debounce_ms = { self.config.borrow().auto_compile_debounce_ms };
         let this = self.clone();
-        let source_id = glib::timeout_add_local_once(
-            Duration::from_millis(AUTO_COMPILE_DEBOUNCE_MS),
-            move || {
+        let source_id =
+            glib::timeout_add_local_once(Duration::from_millis(debounce_ms), move || {
                 this.debounce_source.borrow_mut().take();
                 this.trigger_build_if_saved_on_disk();
-            },
-        );
+            });
         *self.debounce_source.borrow_mut() = Some(source_id);
     }
 
@@ -1288,6 +1622,7 @@ impl MainWindow {
                 }
 
                 self.sync_sidebar_and_watcher();
+                self.notify_lsp_did_open(&canonical);
                 self.refresh_title();
                 self.refresh_export_tooltip();
                 if !preserve_root {
@@ -1317,10 +1652,14 @@ impl MainWindow {
     fn sync_sidebar_and_watcher(&self) {
         self.sync_sidebar_from_state();
         let dir_opt = { self.state.borrow().project_dir.clone() };
+        let lsp_enabled = { self.config.borrow().enable_texlab_lsp };
         if let Some(dir) = dir_opt {
-            let _ = self
-                .cmd_tx
-                .try_send(AppCommand::WatchProject { root_dir: dir });
+            let _ = self.cmd_tx.try_send(AppCommand::WatchProject {
+                root_dir: dir.clone(),
+            });
+            if lsp_enabled {
+                let _ = self.cmd_tx.try_send(AppCommand::LspStart { root_dir: dir });
+            }
         }
     }
 

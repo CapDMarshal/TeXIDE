@@ -1,5 +1,6 @@
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
@@ -8,13 +9,15 @@ use crate::compiler::log_parser::{Diagnostic, DiagnosticSeverity};
 
 type JumpCallback = Rc<dyn Fn(PathBuf, u32) + 'static>;
 
-/// Collapsible bottom panel displaying clickable LaTeX errors and warnings.
+/// Collapsible bottom panel displaying clickable LaTeX build and LSP diagnostics.
 #[derive(Clone)]
 pub struct DiagnosticsPanel {
     revealer: gtk4::Revealer,
     summary_label: gtk4::Label,
     list_box: gtk4::ListBox,
-    items: Rc<RefCell<Vec<Diagnostic>>>,
+    build_items: Rc<RefCell<Vec<Diagnostic>>>,
+    lsp_items: Rc<RefCell<HashMap<PathBuf, Vec<Diagnostic>>>>,
+    displayed_items: Rc<RefCell<Vec<Diagnostic>>>,
 }
 
 impl DiagnosticsPanel {
@@ -70,15 +73,19 @@ impl DiagnosticsPanel {
             .child(&container)
             .build();
 
-        let items: Rc<RefCell<Vec<Diagnostic>>> = Rc::new(RefCell::new(Vec::new()));
+        let build_items: Rc<RefCell<Vec<Diagnostic>>> = Rc::new(RefCell::new(Vec::new()));
+        let lsp_items: Rc<RefCell<HashMap<PathBuf, Vec<Diagnostic>>>> =
+            Rc::new(RefCell::new(HashMap::new()));
+        let displayed_items: Rc<RefCell<Vec<Diagnostic>>> = Rc::new(RefCell::new(Vec::new()));
         let jump_cb: JumpCallback = Rc::new(on_jump);
 
-        let items_ref = Rc::clone(&items);
+        let items_ref = Rc::clone(&displayed_items);
         list_box.connect_row_activated(move |_, row| {
             let Ok(idx) = usize::try_from(row.index()) else {
                 return;
             };
-            if let Some(diag) = items_ref.borrow().get(idx).cloned() {
+            let diag_opt = { items_ref.borrow().get(idx).cloned() };
+            if let Some(diag) = diag_opt {
                 jump_cb(diag.file, diag.line);
             }
         });
@@ -92,7 +99,9 @@ impl DiagnosticsPanel {
             revealer,
             summary_label,
             list_box,
-            items,
+            build_items,
+            lsp_items,
+            displayed_items,
         }
     }
 
@@ -106,8 +115,69 @@ impl DiagnosticsPanel {
         self.revealer.set_reveal_child(visible);
     }
 
-    /// Replaces the displayed diagnostics and returns `(error_count, warning_count)`.
+    /// Focuses the diagnostics list for keyboard navigation.
+    pub fn focus(&self) {
+        self.set_visible(true);
+        if let Some(first) = self.list_box.row_at_index(0) {
+            first.grab_focus();
+        } else {
+            self.list_box.grab_focus();
+        }
+    }
+
+    /// Replaces build diagnostics, merges with LSP diagnostics, and returns `(errors, warnings)`.
     pub fn set_diagnostics(&self, diagnostics: &[Diagnostic]) -> (usize, usize) {
+        {
+            *self.build_items.borrow_mut() = diagnostics.to_vec();
+        }
+        self.rebuild_list()
+    }
+
+    /// Updates real-time LSP diagnostics for `file`, merges with build diagnostics, and returns `(errors, warnings)`.
+    pub fn set_lsp_diagnostics(&self, file: &Path, diagnostics: &[Diagnostic]) -> (usize, usize) {
+        {
+            let mut map = self.lsp_items.borrow_mut();
+            if diagnostics.is_empty() {
+                map.remove(file);
+            } else {
+                map.insert(file.to_path_buf(), diagnostics.to_vec());
+            }
+        }
+        self.rebuild_list()
+    }
+
+    /// Clears all LSP diagnostics (e.g., when disabling `texlab`).
+    pub fn clear_lsp_diagnostics(&self) -> (usize, usize) {
+        {
+            self.lsp_items.borrow_mut().clear();
+        }
+        self.rebuild_list()
+    }
+
+    fn rebuild_list(&self) -> (usize, usize) {
+        let merged = {
+            let mut seen = HashSet::new();
+            let mut combined = Vec::new();
+            for diag in self.build_items.borrow().iter() {
+                if seen.insert(diag.clone()) {
+                    combined.push(diag.clone());
+                }
+            }
+            for list in self.lsp_items.borrow().values() {
+                for diag in list {
+                    if seen.insert(diag.clone()) {
+                        combined.push(diag.clone());
+                    }
+                }
+            }
+            combined.sort_by(|a, b| {
+                a.severity
+                    .cmp(&b.severity)
+                    .then_with(|| a.line.cmp(&b.line))
+            });
+            combined
+        };
+
         while let Some(child) = self.list_box.first_child() {
             self.list_box.remove(&child);
         }
@@ -115,7 +185,7 @@ impl DiagnosticsPanel {
         let mut errors = 0usize;
         let mut warnings = 0usize;
 
-        for diag in diagnostics {
+        for diag in &merged {
             match diag.severity {
                 DiagnosticSeverity::Error => errors += 1,
                 DiagnosticSeverity::Warning => warnings += 1,
@@ -125,7 +195,9 @@ impl DiagnosticsPanel {
             self.list_box.append(&row);
         }
 
-        *self.items.borrow_mut() = diagnostics.to_vec();
+        {
+            *self.displayed_items.borrow_mut() = merged;
+        }
         self.summary_label.set_label(&format!(
             "Diagnostics: {errors} errors, {warnings} warnings"
         ));
@@ -136,7 +208,11 @@ impl DiagnosticsPanel {
     /// Clears all diagnostics and resets the summary header.
     #[expect(dead_code, reason = "Used when resetting editor session")]
     pub fn clear(&self) {
-        self.set_diagnostics(&[]);
+        {
+            self.build_items.borrow_mut().clear();
+            self.lsp_items.borrow_mut().clear();
+        }
+        let _ = self.rebuild_list();
     }
 }
 

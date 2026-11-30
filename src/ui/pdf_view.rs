@@ -121,6 +121,7 @@ impl PdfViewerPane {
         let area = gtk4::DrawingArea::builder()
             .hexpand(true)
             .vexpand(true)
+            .focusable(true)
             .build();
 
         let scrolled = gtk4::ScrolledWindow::builder()
@@ -210,6 +211,11 @@ impl PdfViewerPane {
     /// Returns the root GTK widget for embedding in the main `Paned` layout.
     pub fn widget(&self) -> &gtk4::Box {
         &self.root
+    }
+
+    /// Moves keyboard focus to the PDF viewer canvas.
+    pub fn focus(&self) {
+        self.area.grab_focus();
     }
 
     /// Loads or reloads a PDF from `path`, preserving scroll position and zoom mode.
