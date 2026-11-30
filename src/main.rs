@@ -74,6 +74,14 @@ fn main() -> ExitCode {
     let evt_rx_cell = std::cell::RefCell::new(Some(evt_rx));
     let config_cell = std::cell::RefCell::new(Some((config, config_warning)));
     application.connect_activate(move |app| {
+        gtk4::Window::set_default_icon_name(APP_ID);
+        if let Some(display) = gtk4::gdk::Display::default() {
+            let local_icons = std::path::Path::new("assets/icons");
+            if local_icons.is_dir() {
+                gtk4::IconTheme::for_display(&display).add_search_path(local_icons);
+            }
+        }
+
         if let Some(rx) = evt_rx_cell.borrow_mut().take() {
             let (cfg, warn) = config_cell
                 .borrow_mut()

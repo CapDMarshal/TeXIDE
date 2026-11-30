@@ -2,7 +2,12 @@
 name = "texide"
 version = "0.1.0"
 edition = "2024"
-description = "Lightweight, offline, keyboard-first 3-in-1 LaTeX Editor, Viewer, and Converter"
+description = "Lightweight, 100% offline, keyboard-first 3-in-1 LaTeX Editor, HiDPI PDF Viewer, and PDF Converter"
+license = "MIT"
+repository = "https://github.com/CapDMarshal/TeXIDE"
+readme = "README.md"
+keywords = ["latex", "tex", "pdf", "gtk4", "editor"]
+categories = ["text-editors", "command-line-utilities"]
 
 [[bin]]
 name = "texide"

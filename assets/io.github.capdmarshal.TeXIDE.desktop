@@ -1,0 +1,15 @@
+[Desktop Entry]
+Name=TeXIDE
+Comment=Offline 3-in-1 LaTeX Editor, HiDPI PDF Viewer & PDF Converter
+Exec=texide %F
+Icon=io.github.capdmarshal.TeXIDE
+Type=Application
+Terminal=false
+Categories=Office;Publishing;Development;TextEditor;
+MimeType=text/x-tex;application/x-tex;
+StartupWMClass=io.github.capdmarshal.TeXIDE
+Actions=ViewerOnly;
+
+[Desktop Action ViewerOnly]
+Name=Open in PDF Viewer Mode
+Exec=texide --view %F
