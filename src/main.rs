@@ -1,6 +1,7 @@
 mod app;
 mod cli;
 mod compiler;
+mod pdf;
 mod ui;
 
 use std::process::ExitCode;

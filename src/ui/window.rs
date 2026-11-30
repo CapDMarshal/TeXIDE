@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
@@ -11,19 +11,28 @@ use crate::app::state::{AppState, BuildStatus, CompilerEngine, LayoutMode};
 use crate::compiler::runner::BuildRequest;
 use crate::ui::diagnostics::DiagnosticsPanel;
 use crate::ui::editor::EditorPane;
+use crate::ui::pdf_view::PdfViewerPane;
 use crate::ui::shortcuts::{ShortcutHandlers, attach_window_shortcuts};
 
 const AUTO_COMPILE_DEBOUNCE_MS: u64 = 500;
 
-/// Thin GTK4 layout coordinator managing HeaderBar, Paned workspace, async build events, and dialogs.
+/// Thin GTK4 layout coordinator managing HeaderBar, Paned workspace, PDF preview, and async worker events.
 #[derive(Clone)]
 pub struct MainWindow {
     window: gtk4::ApplicationWindow,
     editor: EditorPane,
+    pdf_view: PdfViewerPane,
+    left_pane: gtk4::Box,
     diagnostics: DiagnosticsPanel,
     status_label: gtk4::Label,
     build_spinner: gtk4::Spinner,
     diag_toggle_btn: gtk4::ToggleButton,
+    quick_export_btn: gtk4::Button,
+    auto_export_btn: gtk4::ToggleButton,
+    split_btn: gtk4::ToggleButton,
+    editor_only_btn: gtk4::ToggleButton,
+    viewer_only_btn: gtk4::ToggleButton,
+    syncing_layout: Rc<Cell<bool>>,
     state: Rc<RefCell<AppState>>,
     cmd_tx: async_channel::Sender<AppCommand>,
     debounce_source: Rc<RefCell<Option<glib::SourceId>>>,
@@ -43,6 +52,7 @@ impl MainWindow {
             initial_file.clone(),
         )));
         let editor = EditorPane::new();
+        let pdf_view = PdfViewerPane::new(layout_mode == LayoutMode::ViewerOnly);
 
         let status_label = gtk4::Label::builder()
             .label("Ready")
@@ -68,6 +78,30 @@ impl MainWindow {
             .tooltip_text("Save file as... (Ctrl+Shift+S)")
             .build();
 
+        // Segmented layout mode selector (Split / Editor / Viewer).
+        let split_btn = gtk4::ToggleButton::builder()
+            .label("Split")
+            .tooltip_text("Split view (Ctrl+1)")
+            .build();
+        let editor_only_btn = gtk4::ToggleButton::builder()
+            .label("Editor")
+            .tooltip_text("Editor-Only mode (Ctrl+2)")
+            .build();
+        let viewer_only_btn = gtk4::ToggleButton::builder()
+            .label("Viewer")
+            .tooltip_text("Viewer-Only mode (Ctrl+3)")
+            .build();
+        editor_only_btn.set_group(Some(&split_btn));
+        viewer_only_btn.set_group(Some(&split_btn));
+
+        let layout_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .css_classes(["linked"])
+            .build();
+        layout_box.append(&split_btn);
+        layout_box.append(&editor_only_btn);
+        layout_box.append(&viewer_only_btn);
+
         let build_btn = gtk4::Button::builder()
             .label("Build")
             .tooltip_text("Compile LaTeX project (Ctrl+B)")
@@ -86,6 +120,29 @@ impl MainWindow {
             .tooltip_text("Toggle debounced auto-compile on edit (500 ms)")
             .build();
 
+        let quick_export_btn = gtk4::Button::builder()
+            .label("Export")
+            .tooltip_text("Quick Export PDF (Ctrl+Shift+E)")
+            .build();
+        let export_as_btn = gtk4::Button::builder()
+            .label("Export As...")
+            .tooltip_text("Choose custom PDF output directory and filename (Ctrl+E)")
+            .build();
+        let auto_export_btn = gtk4::ToggleButton::builder()
+            .label("Auto-Export")
+            .active(false)
+            .tooltip_text(
+                "Automatically export PDF to custom output path after each successful build",
+            )
+            .build();
+
+        let export_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .css_classes(["linked"])
+            .build();
+        export_box.append(&quick_export_btn);
+        export_box.append(&export_as_btn);
+
         let diag_toggle_btn = gtk4::ToggleButton::builder()
             .label("Diagnostics")
             .active(false)
@@ -96,8 +153,11 @@ impl MainWindow {
         header.pack_start(&open_btn);
         header.pack_start(&save_btn);
         header.pack_start(&save_as_btn);
+        header.set_title_widget(Some(&layout_box));
 
         header.pack_end(&diag_toggle_btn);
+        header.pack_end(&auto_export_btn);
+        header.pack_end(&export_box);
         header.pack_end(&auto_compile_btn);
         header.pack_end(&engine_dropdown);
         header.pack_end(&build_spinner);
@@ -130,22 +190,15 @@ impl MainWindow {
         left_pane.append(editor.widget());
         left_pane.append(diagnostics.widget());
 
-        let initial_layout = state.borrow().layout_mode;
-        let pdf_placeholder = Self::build_pdf_placeholder(initial_layout);
-
         let paned = gtk4::Paned::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .wide_handle(true)
             .hexpand(true)
             .vexpand(true)
             .start_child(&left_pane)
-            .end_child(&pdf_placeholder)
+            .end_child(pdf_view.widget())
             .position(640)
             .build();
-
-        if initial_layout == LayoutMode::ViewerOnly {
-            left_pane.set_visible(false);
-        }
 
         let root_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -166,10 +219,18 @@ impl MainWindow {
         let controller = Self {
             window,
             editor,
+            pdf_view,
+            left_pane,
             diagnostics,
             status_label,
             build_spinner,
             diag_toggle_btn,
+            quick_export_btn,
+            auto_export_btn,
+            split_btn,
+            editor_only_btn,
+            viewer_only_btn,
+            syncing_layout: Rc::new(Cell::new(false)),
             state,
             cmd_tx,
             debounce_source: Rc::new(RefCell::new(None)),
@@ -182,50 +243,25 @@ impl MainWindow {
             &build_btn,
             &engine_dropdown,
             &auto_compile_btn,
+            &export_as_btn,
         );
         controller.spawn_event_pump(evt_rx);
+        controller.apply_layout_mode(layout_mode);
         controller.load_initial_file(initial_file);
+        controller.refresh_export_tooltip();
         controller.refresh_title();
         controller.window.present();
+
+        // In --view mode, immediately display any staged PDF in .build/ and trigger a fresh build.
+        if layout_mode == LayoutMode::ViewerOnly {
+            controller.try_load_existing_build_pdf();
+            if controller.state.borrow().root_tex.is_some() {
+                controller.dispatch_build();
+            }
+        }
     }
 
-    fn build_pdf_placeholder(layout_mode: LayoutMode) -> gtk4::Box {
-        let icon = gtk4::Image::builder()
-            .icon_name("application-pdf-symbolic")
-            .pixel_size(48)
-            .build();
-        let heading = gtk4::Label::builder()
-            .label("PDF Preview")
-            .css_classes(["title-2"])
-            .build();
-        let detail = gtk4::Label::builder()
-            .label(match layout_mode {
-                LayoutMode::ViewerOnly => {
-                    "Viewer-Only mode selected (--view). Native Poppler HiDPI renderer arrives in Phase 3."
-                }
-                _ => "Native Poppler HiDPI PDF viewer arrives in Phase 3. Builds compile to .build/.",
-            })
-            .wrap(true)
-            .justify(gtk4::Justification::Center)
-            .css_classes(["dim-label"])
-            .build();
-
-        let box_view = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .valign(gtk4::Align::Center)
-            .halign(gtk4::Align::Center)
-            .spacing(10)
-            .margin_start(24)
-            .margin_end(24)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
-        box_view.append(&icon);
-        box_view.append(&heading);
-        box_view.append(&detail);
-        box_view
-    }
-
+    #[expect(clippy::too_many_arguments)]
     fn wire_signals(
         &self,
         open_btn: &gtk4::Button,
@@ -234,6 +270,7 @@ impl MainWindow {
         build_btn: &gtk4::Button,
         engine_dropdown: &gtk4::DropDown,
         auto_compile_btn: &gtk4::ToggleButton,
+        export_as_btn: &gtk4::Button,
     ) {
         let this = self.clone();
         self.editor.buffer().connect_modified_changed(move |buf| {
@@ -283,6 +320,55 @@ impl MainWindow {
         });
 
         let this = self.clone();
+        self.quick_export_btn.connect_clicked(move |_| {
+            this.trigger_quick_export();
+        });
+
+        let this = self.clone();
+        export_as_btn.connect_clicked(move |_| {
+            this.prompt_export_as();
+        });
+
+        let this = self.clone();
+        self.auto_export_btn.connect_toggled(move |btn| {
+            let enabled = btn.is_active();
+            this.state.borrow_mut().auto_export_pdf = enabled;
+            if enabled {
+                let custom = this.state.borrow().custom_pdf_output.clone();
+                if let Some(dest) = custom {
+                    this.set_status(&format!("Auto-Export enabled -> {}", dest.display()));
+                } else {
+                    this.set_status(
+                        "Auto-Export enabled (use Export As Ctrl+E to choose custom PDF output)",
+                    );
+                }
+            } else {
+                this.set_status("Auto-Export disabled");
+            }
+        });
+
+        let this = self.clone();
+        self.split_btn.connect_toggled(move |btn| {
+            if btn.is_active() && !this.syncing_layout.get() {
+                this.apply_layout_mode(LayoutMode::Split);
+            }
+        });
+
+        let this = self.clone();
+        self.editor_only_btn.connect_toggled(move |btn| {
+            if btn.is_active() && !this.syncing_layout.get() {
+                this.apply_layout_mode(LayoutMode::EditorOnly);
+            }
+        });
+
+        let this = self.clone();
+        self.viewer_only_btn.connect_toggled(move |btn| {
+            if btn.is_active() && !this.syncing_layout.get() {
+                this.apply_layout_mode(LayoutMode::ViewerOnly);
+            }
+        });
+
+        let this = self.clone();
         self.diag_toggle_btn.connect_toggled(move |btn| {
             let visible = btn.is_active();
             this.state.borrow_mut().diagnostics_visible = visible;
@@ -303,6 +389,14 @@ impl MainWindow {
         let save_cb = self.clone();
         let save_as_cb = self.clone();
         let build_cb = self.clone();
+        let quick_export_cb = self.clone();
+        let export_as_cb = self.clone();
+        let split_cb = self.clone();
+        let editor_cb = self.clone();
+        let viewer_cb = self.clone();
+        let zoom_in_cb = self.clone();
+        let zoom_out_cb = self.clone();
+        let fit_width_cb = self.clone();
         let find_cb = self.clone();
         let replace_cb = self.clone();
         let escape_cb = self.clone();
@@ -314,6 +408,18 @@ impl MainWindow {
                 on_save: Box::new(move || save_cb.save_current_or_prompt()),
                 on_save_as: Box::new(move || save_as_cb.prompt_save_as()),
                 on_build: Box::new(move || build_cb.trigger_build_interactive()),
+                on_quick_export: Box::new(move || quick_export_cb.trigger_quick_export()),
+                on_export_as: Box::new(move || export_as_cb.prompt_export_as()),
+                on_layout_split: Box::new(move || split_cb.apply_layout_mode(LayoutMode::Split)),
+                on_layout_editor: Box::new(move || {
+                    editor_cb.apply_layout_mode(LayoutMode::EditorOnly)
+                }),
+                on_layout_viewer: Box::new(move || {
+                    viewer_cb.apply_layout_mode(LayoutMode::ViewerOnly)
+                }),
+                on_zoom_in: Box::new(move || zoom_in_cb.pdf_view.zoom_in()),
+                on_zoom_out: Box::new(move || zoom_out_cb.pdf_view.zoom_out()),
+                on_fit_width: Box::new(move || fit_width_cb.pdf_view.set_fit_width()),
                 on_find: Box::new(move || find_cb.editor.show_find(false)),
                 on_replace: Box::new(move || replace_cb.editor.show_find(true)),
                 on_escape: Box::new(move || escape_cb.editor.hide_find()),
@@ -341,6 +447,48 @@ impl MainWindow {
             });
             glib::Propagation::Stop
         });
+    }
+
+    fn apply_layout_mode(&self, mode: LayoutMode) {
+        self.syncing_layout.set(true);
+        self.state.borrow_mut().layout_mode = mode;
+
+        match mode {
+            LayoutMode::Split => {
+                self.left_pane.set_visible(true);
+                self.pdf_view.widget().set_visible(true);
+                self.split_btn.set_active(true);
+            }
+            LayoutMode::EditorOnly => {
+                self.left_pane.set_visible(true);
+                self.pdf_view.widget().set_visible(false);
+                self.editor_only_btn.set_active(true);
+            }
+            LayoutMode::ViewerOnly => {
+                self.left_pane.set_visible(false);
+                self.pdf_view.widget().set_visible(true);
+                self.viewer_only_btn.set_active(true);
+            }
+        }
+
+        self.syncing_layout.set(false);
+    }
+
+    fn try_load_existing_build_pdf(&self) {
+        let candidate = self.state.borrow().expected_build_pdf();
+        if let Some(pdf_path) = candidate
+            && pdf_path.is_file()
+        {
+            match self.pdf_view.reload_pdf(&pdf_path) {
+                Ok(pages) => {
+                    self.state.borrow_mut().last_pdf_path = Some(pdf_path);
+                    self.set_status(&format!("Loaded staged PDF ({pages} pages)"));
+                }
+                Err(err) => {
+                    self.set_status(&format!("Could not open staged PDF: {err}"));
+                }
+            }
+        }
     }
 
     fn spawn_event_pump(&self, evt_rx: async_channel::Receiver<AppEvent>) {
@@ -380,10 +528,32 @@ impl MainWindow {
                     if errors == 0 && warnings == 0 {
                         self.diagnostics.set_visible(false);
                     }
-                    self.set_status(&format!(
+
+                    let mut status_msg = format!(
                         "Build succeeded in {} ms ({warnings} warnings)",
                         result.duration_ms
-                    ));
+                    );
+
+                    if let Some(ref pdf_path) = result.pdf_path {
+                        self.state.borrow_mut().last_pdf_path = Some(pdf_path.clone());
+                        if let Err(err) = self.pdf_view.reload_pdf(pdf_path) {
+                            status_msg = format!("Built, but PDF preview failed: {err}");
+                        } else {
+                            let auto_export_dest = {
+                                let st = self.state.borrow();
+                                if st.auto_export_pdf {
+                                    st.custom_pdf_output.clone()
+                                } else {
+                                    None
+                                }
+                            };
+                            if let Some(destination_pdf) = auto_export_dest {
+                                self.dispatch_export(pdf_path.clone(), destination_pdf);
+                            }
+                        }
+                    }
+
+                    self.set_status(&status_msg);
                 } else {
                     self.state.borrow_mut().build_status = BuildStatus::Failed {
                         error_count: errors.max(1),
@@ -426,6 +596,18 @@ impl MainWindow {
                 self.build_spinner.set_visible(false);
                 self.state.borrow_mut().build_status = BuildStatus::Failed { error_count: 1 };
                 self.set_status(&format!("Build error: {reason}"));
+            }
+            AppEvent::ExportFinished { destination_pdf } => {
+                self.set_status(&format!("Exported PDF to {}", destination_pdf.display()));
+            }
+            AppEvent::ExportFailed {
+                destination_pdf,
+                reason,
+            } => {
+                self.set_status(&format!(
+                    "Export to {} failed: {reason}",
+                    destination_pdf.display()
+                ));
             }
         }
     }
@@ -513,6 +695,123 @@ impl MainWindow {
         }
     }
 
+    fn current_exportable_pdf(&self) -> Option<PathBuf> {
+        let st = self.state.borrow();
+        if let Some(ref p) = st.last_pdf_path
+            && p.is_file()
+        {
+            return Some(p.clone());
+        }
+        st.expected_build_pdf().filter(|p| p.is_file())
+    }
+
+    fn trigger_quick_export(&self) {
+        let Some(source_pdf) = self.current_exportable_pdf() else {
+            self.set_status("No compiled PDF available yet; press Ctrl+B to build first");
+            return;
+        };
+        let Some(destination_pdf) = self.state.borrow().resolve_quick_export_destination() else {
+            self.prompt_export_as();
+            return;
+        };
+        self.dispatch_export(source_pdf, destination_pdf);
+    }
+
+    fn prompt_export_as(&self) {
+        let pdf_filter = gtk4::FileFilter::new();
+        pdf_filter.set_name(Some("PDF Document (*.pdf)"));
+        pdf_filter.add_pattern("*.pdf");
+
+        let filters = gio::ListStore::new::<gtk4::FileFilter>();
+        filters.append(&pdf_filter);
+
+        let dialog = gtk4::FileDialog::builder()
+            .title("Export PDF As")
+            .modal(true)
+            .filters(&filters)
+            .default_filter(&pdf_filter)
+            .build();
+
+        let (custom_out, root_tex, project_dir) = {
+            let st = self.state.borrow();
+            (
+                st.custom_pdf_output.clone(),
+                st.root_tex.clone(),
+                st.project_dir.clone(),
+            )
+        };
+
+        if let Some(ref custom) = custom_out {
+            if let Some(name) = custom.file_name().and_then(|n| n.to_str()) {
+                dialog.set_initial_name(Some(name));
+            }
+            if let Some(parent) = custom.parent().filter(|p| p.is_dir()) {
+                dialog.set_initial_folder(Some(&gio::File::for_path(parent)));
+            }
+        } else {
+            let stem = root_tex
+                .as_deref()
+                .and_then(|p| p.file_stem())
+                .and_then(|s| s.to_str())
+                .unwrap_or("document");
+            dialog.set_initial_name(Some(&format!("{stem}.pdf")));
+            if let Some(dir) = project_dir.filter(|d| d.is_dir()) {
+                dialog.set_initial_folder(Some(&gio::File::for_path(dir)));
+            }
+        }
+
+        let this = self.clone();
+        dialog.save(Some(&self.window), gio::Cancellable::NONE, move |res| {
+            if let Ok(file) = res
+                && let Some(mut path) = file.path()
+            {
+                if path.extension().is_none() {
+                    path.set_extension("pdf");
+                }
+                this.state.borrow_mut().custom_pdf_output = Some(path.clone());
+                this.refresh_export_tooltip();
+
+                if let Some(source_pdf) = this.current_exportable_pdf() {
+                    this.dispatch_export(source_pdf, path);
+                } else {
+                    this.set_status(&format!(
+                        "PDF output set to {} (build with Ctrl+B to export)",
+                        path.display()
+                    ));
+                }
+            }
+        });
+    }
+
+    fn dispatch_export(&self, source_pdf: PathBuf, destination_pdf: PathBuf) {
+        self.set_status(&format!(
+            "Exporting PDF to {}...",
+            destination_pdf.display()
+        ));
+        if let Err(err) = self.cmd_tx.try_send(AppCommand::ExportPdf {
+            source_pdf,
+            destination_pdf,
+        }) {
+            self.set_status(&format!("Failed to queue export: {err}"));
+        }
+    }
+
+    fn refresh_export_tooltip(&self) {
+        let dest = self.state.borrow().resolve_quick_export_destination();
+        match dest {
+            Some(path) => {
+                self.quick_export_btn.set_tooltip_text(Some(&format!(
+                    "Quick Export PDF to {} (Ctrl+Shift+E)",
+                    path.display()
+                )));
+            }
+            None => {
+                self.quick_export_btn
+                    .set_tooltip_text(Some("Quick Export PDF (Ctrl+Shift+E)"));
+            }
+        }
+    }
+
     fn load_initial_file(&self, initial_file: Option<PathBuf>) {
         let Some(path) = initial_file else {
             return;
@@ -532,6 +831,7 @@ impl MainWindow {
             st.dirty = false;
             drop(st);
             self.refresh_title();
+            self.refresh_export_tooltip();
             self.set_status(&format!("New file: {}", path.display()));
         }
     }
@@ -547,9 +847,12 @@ impl MainWindow {
                     .map(PathBuf::from);
                 st.root_tex = Some(path.to_path_buf());
                 st.active_file = Some(path.to_path_buf());
+                st.last_pdf_path = None;
                 st.dirty = false;
                 drop(st);
                 self.refresh_title();
+                self.refresh_export_tooltip();
+                self.try_load_existing_build_pdf();
                 self.set_status(&format!("Opened {}", path.display()));
             }
             Err(err) => {
@@ -666,6 +969,7 @@ impl MainWindow {
                 st.dirty = false;
                 drop(st);
                 self.refresh_title();
+                self.refresh_export_tooltip();
                 self.set_status(&format!("Saved {}", path.display()));
                 true
             }

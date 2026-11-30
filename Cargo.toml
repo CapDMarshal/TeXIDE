@@ -11,6 +11,8 @@ path = "src/main.rs"
 [dependencies]
 gtk4 = { version = "0.11", features = ["v4_14"] }
 sourceview5 = "0.11"
+poppler-rs = "0.26"
+cairo-rs = "0.22"
 tokio = { version = "1.50", features = ["rt-multi-thread", "process", "io-util", "sync", "time", "fs", "macros"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 async-channel = "2.5"

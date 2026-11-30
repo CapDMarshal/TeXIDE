@@ -1,11 +1,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use thiserror::Error;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
+
+static EXPORT_SEQ: AtomicU64 = AtomicU64::new(0);
 
 use crate::app::state::CompilerEngine;
 use crate::compiler::log_parser::{Diagnostic, parse_diagnostics};
@@ -62,6 +65,13 @@ pub enum CompilerError {
     Cancelled,
     #[error("build timed out after {0}s")]
     TimedOut(u64),
+    #[error("failed to export PDF from '{src}' to '{dst}': {source}")]
+    ExportFailed {
+        src: PathBuf,
+        dst: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("compiler I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -218,6 +228,64 @@ where
     String::from_utf8_lossy(&buf).into_owned()
 }
 
+/// Atomically exports `source_pdf` to `destination_pdf` via a sibling temp file and rename.
+///
+/// Works safely across filesystems (e.g., `.build/` on `/home` exported to `/tmp` or external mounts)
+/// and cleans up the staging temp file on any I/O error.
+pub async fn export_pdf(source_pdf: &Path, destination_pdf: &Path) -> Result<(), CompilerError> {
+    let mut src_file =
+        tokio::fs::File::open(source_pdf)
+            .await
+            .map_err(|source| CompilerError::ExportFailed {
+                src: source_pdf.to_path_buf(),
+                dst: destination_pdf.to_path_buf(),
+                source,
+            })?;
+
+    let dest_dir = destination_pdf
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+
+    tokio::fs::create_dir_all(dest_dir)
+        .await
+        .map_err(|source| CompilerError::ExportFailed {
+            src: source_pdf.to_path_buf(),
+            dst: destination_pdf.to_path_buf(),
+            source,
+        })?;
+
+    let seq = EXPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(".texide-export-{}-{seq}.tmp", std::process::id());
+    let tmp_path = dest_dir.join(tmp_name);
+
+    let write_res: std::io::Result<()> = async {
+        let mut tmp_file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp_path)
+            .await?;
+        tokio::io::copy(&mut src_file, &mut tmp_file).await?;
+        tmp_file.flush().await?;
+        tmp_file.sync_all().await?;
+        drop(tmp_file);
+        tokio::fs::rename(&tmp_path, destination_pdf).await?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(source) = write_res {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(CompilerError::ExportFailed {
+            src: source_pdf.to_path_buf(),
+            dst: destination_pdf.to_path_buf(),
+            source,
+        });
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -365,5 +433,45 @@ mod tests {
 
         let res = run_build(&req, CancellationToken::new()).await;
         assert!(matches!(res, Err(CompilerError::TimedOut(1))));
+    }
+
+    #[tokio::test]
+    async fn export_pdf_atomically_creates_dirs_overwrites_and_leaves_no_tmp_files() {
+        let temp = TempDirGuard::new("export");
+        let src_pdf = temp.path.join(".build").join("paper.pdf");
+        std::fs::create_dir_all(src_pdf.parent().expect("parent")).expect("mkdir .build");
+        std::fs::write(&src_pdf, b"%PDF-1.5\nnew-content").expect("write source pdf");
+
+        let dest_dir = temp.path.join("nested").join("out");
+        let dest_pdf = dest_dir.join("Custom_Title.pdf");
+        std::fs::create_dir_all(&dest_dir).expect("mkdir dest");
+        std::fs::write(&dest_pdf, b"stale-pdf").expect("write stale pdf");
+
+        export_pdf(&src_pdf, &dest_pdf)
+            .await
+            .expect("atomic export");
+
+        assert_eq!(
+            std::fs::read(&dest_pdf).expect("read exported pdf"),
+            b"%PDF-1.5\nnew-content"
+        );
+
+        let leftovers: Vec<_> = std::fs::read_dir(&dest_dir)
+            .expect("read dest dir")
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[tokio::test]
+    async fn export_pdf_returns_error_for_missing_source_without_creating_dest() {
+        let temp = TempDirGuard::new("export_missing");
+        let missing = temp.path.join("missing.pdf");
+        let dest_pdf = temp.path.join("out").join("doc.pdf");
+
+        let res = export_pdf(&missing, &dest_pdf).await;
+        assert!(matches!(res, Err(CompilerError::ExportFailed { .. })));
+        assert!(!dest_pdf.exists());
     }
 }

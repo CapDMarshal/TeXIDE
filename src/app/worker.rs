@@ -2,7 +2,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::app::events::{AppCommand, AppEvent};
-use crate::compiler::runner::{CompilerError, run_build};
+use crate::compiler::runner::{CompilerError, export_pdf, run_build};
 
 /// Runs the background compiler worker loop on the Tokio runtime.
 ///
@@ -60,6 +60,27 @@ pub async fn run_worker(
             }
             AppCommand::CancelBuild => {
                 cancel_and_wait(&mut active_cancel, &mut active_task).await;
+            }
+            AppCommand::ExportPdf {
+                source_pdf,
+                destination_pdf,
+            } => {
+                let tx = evt_tx.clone();
+                tokio::spawn(async move {
+                    match export_pdf(&source_pdf, &destination_pdf).await {
+                        Ok(()) => {
+                            let _ = tx.send(AppEvent::ExportFinished { destination_pdf }).await;
+                        }
+                        Err(err) => {
+                            let _ = tx
+                                .send(AppEvent::ExportFailed {
+                                    destination_pdf,
+                                    reason: err.to_string(),
+                                })
+                                .await;
+                        }
+                    }
+                });
             }
             AppCommand::Shutdown => {
                 cancel_and_wait(&mut active_cancel, &mut active_task).await;

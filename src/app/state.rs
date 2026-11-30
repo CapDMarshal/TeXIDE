@@ -47,7 +47,6 @@ impl CompilerEngine {
 pub enum LayoutMode {
     #[default]
     Split,
-    #[expect(dead_code, reason = "Enabled in Phase 3 layout mode controls")]
     EditorOnly,
     ViewerOnly,
 }
@@ -81,6 +80,9 @@ pub struct AppState {
     pub engine: CompilerEngine,
     pub build_status: BuildStatus,
     pub active_build_id: u64,
+    pub last_pdf_path: Option<PathBuf>,
+    pub custom_pdf_output: Option<PathBuf>,
+    pub auto_export_pdf: bool,
 }
 
 impl AppState {
@@ -123,6 +125,31 @@ impl AppState {
         self.active_build_id
     }
 
+    /// Resolves the default `.build/<stem>.pdf` staging path for `root_tex` when available.
+    pub fn expected_build_pdf(&self) -> Option<PathBuf> {
+        let root = self.root_tex.as_deref()?;
+        let stem = root.file_stem()?.to_str()?;
+        let dir = root
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        Some(dir.join(".build").join(format!("{stem}.pdf")))
+    }
+
+    /// Resolves Quick Export destination: `custom_pdf_output` if set, otherwise `<source_dir>/<stem>.pdf`.
+    pub fn resolve_quick_export_destination(&self) -> Option<PathBuf> {
+        if let Some(ref custom) = self.custom_pdf_output {
+            return Some(custom.clone());
+        }
+        let root = self.root_tex.as_deref()?;
+        let stem = root.file_stem()?.to_str()?;
+        let dir = root
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| std::path::Path::new("."));
+        Some(dir.join(format!("{stem}.pdf")))
+    }
+
     /// Returns a human-readable window title reflecting active file and dirty status.
     pub fn window_title(&self) -> String {
         let name = self
@@ -155,6 +182,23 @@ mod tests {
         assert_eq!(state.window_title(), "*main.tex — TeXIDE");
         assert_eq!(state.project_dir, Some(PathBuf::from("/tmp/thesis")));
         assert_eq!(state.root_tex, Some(PathBuf::from("/tmp/thesis/main.tex")));
+    }
+
+    #[test]
+    fn resolves_quick_export_and_custom_pdf_output() {
+        let mut state = AppState::new(LayoutMode::Split, Some(PathBuf::from("/tmp/doc/paper.tex")));
+        assert_eq!(
+            state.expected_build_pdf(),
+            Some(PathBuf::from("/tmp/doc/.build/paper.pdf"))
+        );
+        assert_eq!(
+            state.resolve_quick_export_destination(),
+            Some(PathBuf::from("/tmp/doc/paper.pdf"))
+        );
+
+        let custom = PathBuf::from("/tmp/exports/Thesis_Final.pdf");
+        state.custom_pdf_output = Some(custom.clone());
+        assert_eq!(state.resolve_quick_export_destination(), Some(custom));
     }
 
     #[test]
