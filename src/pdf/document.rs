@@ -4,6 +4,35 @@ use thiserror::Error;
 
 use crate::pdf::cache::CachedPage;
 
+/// Fallback logical monitor DPI when EDID metrics are missing or implausible.
+pub const DEFAULT_LOGICAL_DPI: f64 = 96.0;
+/// Standard typographic PDF points per physical inch.
+pub const PDF_POINTS_PER_INCH: f64 = 72.0;
+const MIN_SANE_DPI: f64 = 50.0;
+const MAX_SANE_DPI: f64 = 300.0;
+
+/// Computes `(logical_dpi, base_scale)` where `base_scale = logical_dpi / 72.0`.
+///
+/// Falls back cleanly to `96.0` DPI when geometry/EDID values are non-positive or fall
+/// outside `[50.0, 300.0]` DPI (guarding against bogus monitor EDID millimeter data).
+pub fn compute_monitor_base_scale(geom_width_px: i32, width_mm: i32) -> (f64, f64) {
+    if geom_width_px <= 0 || width_mm <= 0 {
+        return (
+            DEFAULT_LOGICAL_DPI,
+            DEFAULT_LOGICAL_DPI / PDF_POINTS_PER_INCH,
+        );
+    }
+    let width_inches = f64::from(width_mm) / 25.4;
+    let logical_dpi = f64::from(geom_width_px) / width_inches;
+    if !logical_dpi.is_finite() || !(MIN_SANE_DPI..=MAX_SANE_DPI).contains(&logical_dpi) {
+        return (
+            DEFAULT_LOGICAL_DPI,
+            DEFAULT_LOGICAL_DPI / PDF_POINTS_PER_INCH,
+        );
+    }
+    (logical_dpi, logical_dpi / PDF_POINTS_PER_INCH)
+}
+
 /// Errors raised when opening or rendering PDF documents via Poppler.
 #[derive(Debug, Error)]
 pub enum PdfError {
@@ -76,11 +105,12 @@ impl PdfDocument {
             .fold(1.0_f64, f64::max)
     }
 
-    /// Renders page `index` into a crisp HiDPI `cairo::ImageSurface`.
+    /// Renders page `index` into a crisp HiDPI `cairo::ImageSurface` at `effective_scale`
+    /// (`zoom * monitor_base_scale`).
     pub fn render_page(
         &self,
         index: usize,
-        zoom: f64,
+        effective_scale: f64,
         scale_factor: i32,
     ) -> Result<CachedPage, PdfError> {
         let total = self.page_count();
@@ -96,8 +126,8 @@ impl PdfDocument {
             .ok_or(PdfError::PageOutOfBounds { index, total })?;
 
         let scale = f64::from(scale_factor.max(1));
-        let logical_width = (pts_w * zoom).max(1.0);
-        let logical_height = (pts_h * zoom).max(1.0);
+        let logical_width = (pts_w * effective_scale).max(1.0);
+        let logical_height = (pts_h * effective_scale).max(1.0);
 
         let px_w = (logical_width * scale).ceil().clamp(1.0, 16384.0) as i32;
         let px_h = (logical_height * scale).ceil().clamp(1.0, 16384.0) as i32;
@@ -114,7 +144,7 @@ impl PdfDocument {
             cr.paint()
                 .map_err(|err| PdfError::RenderFailed(err.to_string()))?;
 
-            cr.scale(zoom * scale, zoom * scale);
+            cr.scale(effective_scale * scale, effective_scale * scale);
             page.render(&cr);
         }
 
@@ -184,5 +214,29 @@ mod tests {
         let missing = Path::new("/nonexistent_texide_pdf/missing.pdf");
         let err = PdfDocument::open(missing);
         assert!(matches!(err, Err(PdfError::OpenFailed { .. })));
+    }
+
+    #[test]
+    fn computes_physical_dpi_base_scale_for_hidpi_laptop_and_fallbacks() {
+        // 14" 2880px panel at 2x Wayland scale -> 1440 logical px across 302 mm (~121.1 DPI).
+        let (dpi, scale) = compute_monitor_base_scale(1440, 302);
+        assert!((dpi - 121.1125).abs() < 0.05);
+        assert!((scale - (dpi / 72.0)).abs() < 1e-6);
+
+        // Missing or zero EDID dimensions -> 96 DPI fallback.
+        let (fb_dpi, fb_scale) = compute_monitor_base_scale(1920, 0);
+        assert!((fb_dpi - 96.0).abs() < 1e-6);
+        assert!((fb_scale - (96.0 / 72.0)).abs() < 1e-6);
+
+        let (neg_dpi, _) = compute_monitor_base_scale(-1, 300);
+        assert!((neg_dpi - 96.0).abs() < 1e-6);
+
+        // Bogus external monitor EDID (1920px in 160mm -> 304.8 DPI > 300) -> 96 DPI fallback.
+        let (high_bogus, _) = compute_monitor_base_scale(1920, 160);
+        assert!((high_bogus - 96.0).abs() < 1e-6);
+
+        // Implausibly low DPI (1920px in 1200mm -> 40.6 DPI < 50) -> 96 DPI fallback.
+        let (low_bogus, _) = compute_monitor_base_scale(1920, 1200);
+        assert!((low_bogus - 96.0).abs() < 1e-6);
     }
 }

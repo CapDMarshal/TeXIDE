@@ -2,6 +2,7 @@ mod app;
 mod cli;
 mod compiler;
 mod pdf;
+mod synctex;
 mod ui;
 
 use std::process::ExitCode;

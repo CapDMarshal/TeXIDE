@@ -1,6 +1,9 @@
 use std::path::PathBuf;
 
 use crate::compiler::runner::{BuildRequest, BuildResult};
+use crate::synctex::bridge::{
+    SyncTexForwardRequest, SyncTexForwardResult, SyncTexInverseRequest, SyncTexTarget,
+};
 
 /// Typed commands sent from the GTK4 main thread to the background Tokio worker.
 #[derive(Debug, Clone)]
@@ -15,12 +18,22 @@ pub enum AppCommand {
         source_pdf: PathBuf,
         destination_pdf: PathBuf,
     },
+    /// Run `synctex view` for source line -> PDF coordinates.
+    ForwardSync(SyncTexForwardRequest),
+    /// Run `synctex edit` for PDF click coordinates -> source file/line.
+    InverseSync(SyncTexInverseRequest),
+    /// Start or switch recursive debounced project file watching.
+    WatchProject { root_dir: PathBuf },
+    /// Stop watching project files.
+    #[expect(dead_code, reason = "Used when closing active project folder")]
+    StopWatcher,
     /// Terminate background workers cleanly on application exit.
     Shutdown,
 }
 
 /// Typed events sent from the background Tokio worker to the GTK4 main thread.
 #[derive(Debug, Clone)]
+#[allow(clippy::enum_variant_names)]
 pub enum AppEvent {
     /// Signals that a build process has been spawned.
     BuildStarted { build_id: u64 },
@@ -39,4 +52,12 @@ pub enum AppEvent {
         destination_pdf: PathBuf,
         reason: String,
     },
+    /// Signals that `synctex view` resolved target PDF boxes.
+    ForwardSyncResolved(SyncTexForwardResult),
+    /// Signals that `synctex edit` resolved a source file and line.
+    InverseSyncResolved(SyncTexTarget),
+    /// Signals a SyncTeX invocation or lookup error.
+    SyncTexError(String),
+    /// Signals debounced external filesystem changes in the active project directory.
+    ProjectFilesChanged { paths: Vec<PathBuf> },
 }

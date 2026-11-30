@@ -12,6 +12,8 @@ pub struct ShortcutHandlers {
     pub on_layout_split: Box<dyn Fn() + 'static>,
     pub on_layout_editor: Box<dyn Fn() + 'static>,
     pub on_layout_viewer: Box<dyn Fn() + 'static>,
+    pub on_toggle_sidebar: Box<dyn Fn() + 'static>,
+    pub on_forward_sync: Box<dyn Fn() + 'static>,
     pub on_zoom_in: Box<dyn Fn() + 'static>,
     pub on_zoom_out: Box<dyn Fn() + 'static>,
     pub on_fit_width: Box<dyn Fn() + 'static>,
@@ -34,6 +36,12 @@ pub fn attach_window_shortcuts(window: &gtk4::ApplicationWindow, handlers: Short
     add_action_shortcut(&controller, "<Control>1", handlers.on_layout_split);
     add_action_shortcut(&controller, "<Control>2", handlers.on_layout_editor);
     add_action_shortcut(&controller, "<Control>3", handlers.on_layout_viewer);
+    add_action_shortcut(
+        &controller,
+        "<Control>backslash",
+        handlers.on_toggle_sidebar,
+    );
+    add_action_shortcut(&controller, "<Control>j", handlers.on_forward_sync);
     add_action_shortcut(&controller, "<Control>minus", handlers.on_zoom_out);
     add_action_shortcut(&controller, "<Control>0", handlers.on_fit_width);
     add_action_shortcut(&controller, "<Control>f", handlers.on_find);

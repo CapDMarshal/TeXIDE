@@ -1,4 +1,6 @@
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use gtk4::prelude::*;
 use gtk4::{gio, glib};
@@ -35,6 +37,7 @@ pub struct EditorPane {
     replace_row: gtk4::Box,
     replace_entry: gtk4::Entry,
     match_label: gtk4::Label,
+    loading: Rc<Cell<bool>>,
 }
 
 impl EditorPane {
@@ -168,6 +171,7 @@ impl EditorPane {
             replace_row,
             replace_entry,
             match_label,
+            loading: Rc::new(Cell::new(false)),
         };
 
         pane.wire_search_signals(
@@ -256,27 +260,36 @@ impl EditorPane {
         &self.buffer
     }
 
+    /// Returns `true` while a programmatic buffer load is in progress.
+    pub fn is_loading(&self) -> bool {
+        self.loading.get()
+    }
+
     /// Loads UTF-8 text from disk into the editor buffer and clears its modified flag.
     pub fn load_file(&self, path: &Path) -> Result<(), EditorError> {
         let contents = std::fs::read_to_string(path).map_err(|source| EditorError::ReadFailed {
             path: path.to_path_buf(),
             source,
         })?;
+        self.loading.set(true);
         self.buffer.begin_irreversible_action();
         self.buffer.set_text(&contents);
         self.buffer.end_irreversible_action();
         self.buffer.set_modified(false);
         let start = self.buffer.start_iter();
         self.buffer.place_cursor(&start);
+        self.loading.set(false);
         Ok(())
     }
 
     /// Clears the buffer to an empty, unmodified document.
     pub fn clear_new(&self) {
+        self.loading.set(true);
         self.buffer.begin_irreversible_action();
         self.buffer.set_text("");
         self.buffer.end_irreversible_action();
         self.buffer.set_modified(false);
+        self.loading.set(false);
     }
 
     /// Writes the current buffer text to `path` and resets the modified flag.
@@ -300,6 +313,15 @@ impl EditorPane {
     /// Returns `true` if the buffer has unsaved edits.
     pub fn is_modified(&self) -> bool {
         self.buffer.is_modified()
+    }
+
+    /// Returns the 1-based `(line, column)` of the editor's insert cursor.
+    pub fn cursor_position(&self) -> (u32, u32) {
+        let mark = self.buffer.get_insert();
+        let iter = self.buffer.iter_at_mark(&mark);
+        let line = u32::try_from(iter.line().max(0)).unwrap_or(0) + 1;
+        let col = u32::try_from(iter.line_offset().max(0)).unwrap_or(0) + 1;
+        (line, col)
     }
 
     /// Moves the cursor to a 1-based line number and scrolls it into view.

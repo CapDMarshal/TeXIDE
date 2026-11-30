@@ -74,6 +74,7 @@ pub struct AppState {
     pub root_tex: Option<PathBuf>,
     pub project_dir: Option<PathBuf>,
     pub layout_mode: LayoutMode,
+    pub sidebar_visible: bool,
     pub diagnostics_visible: bool,
     pub dirty: bool,
     pub auto_compile: bool,
@@ -81,6 +82,7 @@ pub struct AppState {
     pub build_status: BuildStatus,
     pub active_build_id: u64,
     pub last_pdf_path: Option<PathBuf>,
+    pub last_synctex_path: Option<PathBuf>,
     pub custom_pdf_output: Option<PathBuf>,
     pub auto_export_pdf: bool,
 }

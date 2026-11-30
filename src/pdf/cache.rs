@@ -7,12 +7,13 @@ pub const DEFAULT_CACHE_CAPACITY: usize = 6;
 /// Maximum allowed LRU cache size (pages).
 pub const MAX_CACHE_CAPACITY: usize = 7;
 
-/// Cache lookup key isolating document reloads, page indices, zoom, and HiDPI scale.
+/// Cache lookup key isolating document reloads, page indices, zoom, physical DPI, and HiDPI scale.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PageCacheKey {
     pub doc_generation: u64,
     pub page_index: usize,
     pub zoom_milli: u32,
+    pub base_scale_milli: u32,
     pub scale_factor: i32,
 }
 
@@ -126,6 +127,7 @@ mod tests {
             doc_generation: doc_gen,
             page_index: page,
             zoom_milli: 1000,
+            base_scale_milli: 1333,
             scale_factor: 2,
         }
     }
