@@ -1,0 +1,11 @@
+# Rust build artifacts
+/target/
+
+# LaTeX build isolation directory (see AGENTS.md / BLUEPRINT.md)
+.build/
+
+# Local agent docs
+AGENTS.md
+BLUEPRINT.md
+CLAUDE.md
+IMPLEMENTATION_PLAN.md
