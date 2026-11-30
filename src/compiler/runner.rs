@@ -1,0 +1,369 @@
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use thiserror::Error;
+use tokio::io::AsyncReadExt;
+use tokio::process::Command;
+use tokio_util::sync::CancellationToken;
+
+use crate::app::state::CompilerEngine;
+use crate::compiler::log_parser::{Diagnostic, parse_diagnostics};
+
+/// Default build timeout guard (60 seconds) against runaway/infinite LaTeX macros.
+pub const DEFAULT_BUILD_TIMEOUT_SECS: u64 = 60;
+
+/// Default build directory relative to the root `.tex` file's parent directory.
+pub const DEFAULT_BUILD_DIR: &str = ".build";
+
+/// Input specification for an asynchronous `latexmk` compilation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildRequest {
+    pub build_id: u64,
+    pub root_tex: PathBuf,
+    pub engine: CompilerEngine,
+    pub build_dir_name: String,
+    pub timeout_secs: u64,
+}
+
+impl BuildRequest {
+    /// Creates a build request targeting `.build/` with the default 60s timeout.
+    pub fn new(build_id: u64, root_tex: PathBuf, engine: CompilerEngine) -> Self {
+        Self {
+            build_id,
+            root_tex,
+            engine,
+            build_dir_name: DEFAULT_BUILD_DIR.to_string(),
+            timeout_secs: DEFAULT_BUILD_TIMEOUT_SECS,
+        }
+    }
+}
+
+/// Output summary produced by a completed `latexmk` invocation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildResult {
+    pub build_id: u64,
+    pub success: bool,
+    pub exit_code: Option<i32>,
+    pub pdf_path: Option<PathBuf>,
+    pub synctex_path: Option<PathBuf>,
+    pub diagnostics: Vec<Diagnostic>,
+    pub duration_ms: u64,
+}
+
+/// Domain errors returned by the headless compiler runner.
+#[derive(Debug, Error)]
+pub enum CompilerError {
+    #[error("required compiler binary '{0}' was not found in PATH")]
+    MissingBinary(String),
+    #[error("invalid root LaTeX file '{0}'")]
+    InvalidRootFile(PathBuf),
+    #[error("build was cancelled")]
+    Cancelled,
+    #[error("build timed out after {0}s")]
+    TimedOut(u64),
+    #[error("compiler I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Computes the working directory and exact `latexmk` argument vector for `request`.
+pub fn build_latexmk_args(request: &BuildRequest) -> Result<(PathBuf, Vec<String>), CompilerError> {
+    if !request.root_tex.is_file() {
+        return Err(CompilerError::InvalidRootFile(request.root_tex.clone()));
+    }
+
+    let root_dir = request
+        .root_tex
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let file_name = request
+        .root_tex
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| CompilerError::InvalidRootFile(request.root_tex.clone()))?;
+
+    let args = vec![
+        request.engine.latexmk_flag().to_string(),
+        "-synctex=1".to_string(),
+        "-interaction=nonstopmode".to_string(),
+        "-file-line-error".to_string(),
+        format!("-outdir={}", request.build_dir_name),
+        file_name.to_string(),
+    ];
+
+    Ok((root_dir, args))
+}
+
+/// Runs `latexmk` asynchronously inside `.build/`, supporting cancellation and timeout guards.
+pub async fn run_build(
+    request: &BuildRequest,
+    cancel: CancellationToken,
+) -> Result<BuildResult, CompilerError> {
+    let started = Instant::now();
+    let (root_dir, args) = build_latexmk_args(request)?;
+
+    let out_dir = if Path::new(&request.build_dir_name).is_absolute() {
+        PathBuf::from(&request.build_dir_name)
+    } else {
+        root_dir.join(&request.build_dir_name)
+    };
+    tokio::fs::create_dir_all(&out_dir).await?;
+
+    let mut cmd = Command::new("latexmk");
+    cmd.args(&args)
+        .current_dir(&root_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CompilerError::MissingBinary("latexmk".to_string()));
+        }
+        Err(err) => return Err(CompilerError::Io(err)),
+    };
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    let stdout_task = tokio::spawn(async move { read_pipe(stdout_pipe).await });
+    let stderr_task = tokio::spawn(async move { read_pipe(stderr_pipe).await });
+
+    let timeout_duration = Duration::from_secs(request.timeout_secs.max(1));
+
+    let status = tokio::select! {
+        biased;
+        () = cancel.cancelled() => {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            stdout_task.abort();
+            stderr_task.abort();
+            return Err(CompilerError::Cancelled);
+        }
+        wait_res = tokio::time::timeout(timeout_duration, child.wait()) => {
+            match wait_res {
+                Ok(inner) => inner?,
+                Err(_elapsed) => {
+                    let _ = child.kill().await;
+                    let _ = child.wait().await;
+                    stdout_task.abort();
+                    stderr_task.abort();
+                    return Err(CompilerError::TimedOut(request.timeout_secs));
+                }
+            }
+        }
+    };
+
+    let stdout_text = stdout_task.await.unwrap_or_default();
+    let stderr_text = stderr_task.await.unwrap_or_default();
+
+    let stem = request
+        .root_tex
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("document");
+
+    let log_path = out_dir.join(format!("{stem}.log"));
+    let log_text = tokio::fs::read_to_string(&log_path).await.ok();
+
+    let diagnostics = parse_diagnostics(
+        &stdout_text,
+        &stderr_text,
+        log_text.as_deref(),
+        &root_dir,
+        &request.root_tex,
+    );
+
+    let candidate_pdf = out_dir.join(format!("{stem}.pdf"));
+    let pdf_path = tokio::fs::try_exists(&candidate_pdf)
+        .await
+        .ok()
+        .filter(|&exists| exists)
+        .map(|_| candidate_pdf);
+
+    let candidate_synctex = out_dir.join(format!("{stem}.synctex.gz"));
+    let synctex_path = tokio::fs::try_exists(&candidate_synctex)
+        .await
+        .ok()
+        .filter(|&exists| exists)
+        .map(|_| candidate_synctex);
+
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+    Ok(BuildResult {
+        build_id: request.build_id,
+        success: status.success(),
+        exit_code: status.code(),
+        pdf_path,
+        synctex_path,
+        diagnostics,
+        duration_ms,
+    })
+}
+
+async fn read_pipe<R>(pipe: Option<R>) -> String
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let Some(mut reader) = pipe else {
+        return String::new();
+    };
+    let mut buf = Vec::new();
+    let _ = reader.read_to_end(&mut buf).await;
+    String::from_utf8_lossy(&buf).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(prefix: &str) -> Self {
+            let unique = format!(
+                "texide_test_{prefix}_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            );
+            let path = std::env::temp_dir().join(unique);
+            std::fs::create_dir_all(&path).expect("create temp test dir");
+            Self { path }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[test]
+    fn builds_expected_latexmk_args_for_each_engine() {
+        let temp = TempDirGuard::new("args");
+        let tex_path = temp.path.join("paper.tex");
+        std::fs::write(&tex_path, "\\documentclass{article}").expect("write fixture");
+
+        for (engine, flag) in [
+            (CompilerEngine::PdfLatex, "-pdf"),
+            (CompilerEngine::XeLatex, "-xelatex"),
+            (CompilerEngine::LuaLatex, "-lualatex"),
+        ] {
+            let req = BuildRequest::new(1, tex_path.clone(), engine);
+            let (dir, args) = build_latexmk_args(&req).expect("build args");
+            assert_eq!(dir, temp.path);
+            assert_eq!(
+                args,
+                vec![
+                    flag,
+                    "-synctex=1",
+                    "-interaction=nonstopmode",
+                    "-file-line-error",
+                    "-outdir=.build",
+                    "paper.tex"
+                ]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_missing_root_file() {
+        let req = BuildRequest::new(
+            1,
+            PathBuf::from("/nonexistent_texide_path/missing.tex"),
+            CompilerEngine::PdfLatex,
+        );
+        let res = run_build(&req, CancellationToken::new()).await;
+        assert!(matches!(res, Err(CompilerError::InvalidRootFile(_))));
+    }
+
+    #[tokio::test]
+    async fn cancels_build_when_token_is_cancelled() {
+        let temp = TempDirGuard::new("cancel");
+        let tex_path = temp.path.join("main.tex");
+        std::fs::write(
+            &tex_path,
+            "\\documentclass{article}\n\\begin{document}\nHello TeXIDE\n\\end{document}\n",
+        )
+        .expect("write fixture");
+
+        let req = BuildRequest::new(7, tex_path, CompilerEngine::PdfLatex);
+        let token = CancellationToken::new();
+        token.cancel();
+
+        let res = run_build(&req, token).await;
+        assert!(matches!(res, Err(CompilerError::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn compiles_minimal_tex_into_isolated_build_dir_when_latexmk_present() {
+        let has_latexmk = std::process::Command::new("which")
+            .arg("latexmk")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !has_latexmk {
+            return;
+        }
+
+        let temp = TempDirGuard::new("compile");
+        let tex_path = temp.path.join("hello.tex");
+        std::fs::write(
+            &tex_path,
+            "\\documentclass{article}\n\\begin{document}\nHello TeXIDE.\n\\end{document}\n",
+        )
+        .expect("write minimal tex");
+
+        let req = BuildRequest::new(42, tex_path, CompilerEngine::PdfLatex);
+        let result = run_build(&req, CancellationToken::new())
+            .await
+            .expect("latexmk run");
+
+        assert!(result.success);
+        assert_eq!(result.build_id, 42);
+        let pdf = result.pdf_path.expect("pdf generated in .build");
+        assert!(pdf.starts_with(temp.path.join(".build")));
+        assert!(pdf.is_file());
+        // Source directory remains clean (no .aux or .log outside .build/).
+        assert!(!temp.path.join("hello.aux").exists());
+        assert!(!temp.path.join("hello.log").exists());
+    }
+
+    #[tokio::test]
+    async fn enforces_build_timeout_on_infinite_tex_loop() {
+        let has_latexmk = std::process::Command::new("which")
+            .arg("latexmk")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !has_latexmk {
+            return;
+        }
+
+        let temp = TempDirGuard::new("timeout");
+        let tex_path = temp.path.join("infinite.tex");
+        std::fs::write(
+            &tex_path,
+            "\\documentclass{article}\n\\begin{document}\n\\newcount\\n\\loop\\ifnum\\n<1\\repeat\n\\end{document}\n",
+        )
+        .expect("write infinite loop fixture");
+
+        let mut req = BuildRequest::new(99, tex_path, CompilerEngine::PdfLatex);
+        req.timeout_secs = 1;
+
+        let res = run_build(&req, CancellationToken::new()).await;
+        assert!(matches!(res, Err(CompilerError::TimedOut(1))));
+    }
+}

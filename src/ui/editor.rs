@@ -302,6 +302,16 @@ impl EditorPane {
         self.buffer.is_modified()
     }
 
+    /// Moves the cursor to a 1-based line number and scrolls it into view.
+    pub fn jump_to_line(&self, line: u32) {
+        let target_line = line.saturating_sub(1) as i32;
+        if let Some(mut iter) = self.buffer.iter_at_line(target_line) {
+            self.buffer.place_cursor(&iter);
+            self.view.scroll_to_iter(&mut iter, 0.15, false, 0.0, 0.5);
+            self.view.grab_focus();
+        }
+    }
+
     /// Reveals the Find bar (and optionally the Replace row) and focuses the search input.
     pub fn show_find(&self, with_replace: bool) {
         self.replace_row.set_visible(with_replace);

@@ -6,12 +6,13 @@ pub struct ShortcutHandlers {
     pub on_open: Box<dyn Fn() + 'static>,
     pub on_save: Box<dyn Fn() + 'static>,
     pub on_save_as: Box<dyn Fn() + 'static>,
+    pub on_build: Box<dyn Fn() + 'static>,
     pub on_find: Box<dyn Fn() + 'static>,
     pub on_replace: Box<dyn Fn() + 'static>,
     pub on_escape: Box<dyn Fn() -> bool + 'static>,
 }
 
-/// Registers Phase 1 keyboard-first bindings via `gtk4::ShortcutController`.
+/// Registers keyboard-first bindings via `gtk4::ShortcutController`.
 pub fn attach_window_shortcuts(window: &gtk4::ApplicationWindow, handlers: ShortcutHandlers) {
     let controller = gtk4::ShortcutController::new();
     controller.set_scope(gtk4::ShortcutScope::Managed);
@@ -19,6 +20,7 @@ pub fn attach_window_shortcuts(window: &gtk4::ApplicationWindow, handlers: Short
     add_action_shortcut(&controller, "<Control>o", handlers.on_open);
     add_action_shortcut(&controller, "<Control>s", handlers.on_save);
     add_action_shortcut(&controller, "<Control><Shift>s", handlers.on_save_as);
+    add_action_shortcut(&controller, "<Control>b", handlers.on_build);
     add_action_shortcut(&controller, "<Control>f", handlers.on_find);
     add_action_shortcut(&controller, "<Control>h", handlers.on_replace);
 
