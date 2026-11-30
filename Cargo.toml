@@ -1,0 +1,16 @@
+[package]
+name = "texide"
+version = "0.1.0"
+edition = "2024"
+description = "Lightweight, offline, keyboard-first 3-in-1 LaTeX Editor, Viewer, and Converter"
+
+[[bin]]
+name = "texide"
+path = "src/main.rs"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_14"] }
+sourceview5 = "0.11"
+tokio = { version = "1.50", features = ["rt-multi-thread", "process", "io-util", "sync", "time", "fs", "macros"] }
+clap = { version = "4.5", features = ["derive"] }
+thiserror = "2.0"
