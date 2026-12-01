@@ -1,6 +1,6 @@
 # Maintainer: CapDMarshal <https://github.com/CapDMarshal/TeXIDE>
 pkgname=texide
-pkgver=0.2.1
+pkgver=0.2.2
 pkgrel=1
 pkgdesc='Lightweight, 100% offline, keyboard-first 3-in-1 LaTeX Editor, HiDPI PDF Viewer & Converter'
 arch=('x86_64' 'aarch64')
