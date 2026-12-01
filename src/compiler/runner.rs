@@ -124,6 +124,7 @@ pub async fn run_build(
     tokio::fs::create_dir_all(&out_dir).await?;
 
     let mut cmd = Command::new("latexmk");
+    configure_background_command(&mut cmd);
     cmd.args(&args)
         .current_dir(&root_dir)
         .stdin(Stdio::null())
@@ -215,6 +216,19 @@ pub async fn run_build(
         diagnostics,
         duration_ms,
     })
+}
+
+/// Applies platform-specific flags for background subprocesses (`CREATE_NO_WINDOW` on Windows).
+pub fn configure_background_command(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        // CREATE_NO_WINDOW (0x0800_0000) prevents flashing console windows during GUI builds/LSP.
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
 }
 
 async fn read_pipe<R>(pipe: Option<R>) -> String

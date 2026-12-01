@@ -172,14 +172,47 @@ pub fn path_to_file_uri(path: &Path) -> Result<String, PdfError> {
     };
 
     let canonical = std::fs::canonicalize(&abs).unwrap_or(abs);
-    let raw = canonical.as_os_str().as_encoded_bytes();
+    Ok(format_file_uri_bytes(
+        canonical.as_os_str().as_encoded_bytes(),
+    ))
+}
+
+/// Formats raw path bytes (Unix or Windows, including `\\?\` extended-length prefixes) into a
+/// percent-encoded `file://` URI.
+pub fn format_file_uri_bytes(raw: &[u8]) -> String {
+    let stripped = if let Some(unc) = raw.strip_prefix(br"\\?\UNC\") {
+        let mut unc_path = Vec::with_capacity(unc.len() + 2);
+        unc_path.extend_from_slice(b"//");
+        unc_path.extend_from_slice(unc);
+        unc_path
+    } else if let Some(rest) = raw.strip_prefix(br"\\?\") {
+        rest.to_vec()
+    } else {
+        raw.to_vec()
+    };
+
+    let slashed: Vec<u8> = stripped
+        .into_iter()
+        .map(|b| if b == b'\\' { b'/' } else { b })
+        .collect();
 
     let mut uri = String::from("file://");
-    if !raw.starts_with(b"/") {
-        uri.push('/');
-    }
+    let rest_bytes: &[u8] =
+        if slashed.len() >= 2 && slashed[0].is_ascii_alphabetic() && slashed[1] == b':' {
+            uri.push('/');
+            uri.push(slashed[0] as char);
+            uri.push(':');
+            &slashed[2..]
+        } else if slashed.starts_with(b"//") {
+            &slashed[2..]
+        } else {
+            if !slashed.starts_with(b"/") {
+                uri.push('/');
+            }
+            &slashed
+        };
 
-    for &byte in raw {
+    for &byte in rest_bytes {
         if is_unreserved_uri_path_byte(byte) {
             uri.push(byte as char);
         } else {
@@ -188,7 +221,13 @@ pub fn path_to_file_uri(path: &Path) -> Result<String, PdfError> {
         }
     }
 
-    Ok(uri)
+    uri
+}
+
+/// String wrapper over `format_file_uri_bytes` for cross-platform URI tests.
+#[cfg(test)]
+pub fn format_file_uri_from_str(raw: &str) -> String {
+    format_file_uri_bytes(raw.as_bytes())
 }
 
 fn is_unreserved_uri_path_byte(byte: u8) -> bool {
@@ -206,6 +245,26 @@ mod tests {
         assert_eq!(
             uri,
             "file:///tmp/My%20Paper%20%231/r%C3%A9sum%C3%A9%20100%25.pdf"
+        );
+    }
+
+    #[test]
+    fn encodes_unix_and_windows_drive_and_unc_file_uris() {
+        assert_eq!(
+            format_file_uri_from_str("/home/user/my doc.pdf"),
+            "file:///home/user/my%20doc.pdf"
+        );
+        assert_eq!(
+            format_file_uri_from_str(r"C:\Users\my doc.pdf"),
+            "file:///C:/Users/my%20doc.pdf"
+        );
+        assert_eq!(
+            format_file_uri_from_str(r"\\?\C:\Users\paper.pdf"),
+            "file:///C:/Users/paper.pdf"
+        );
+        assert_eq!(
+            format_file_uri_from_str(r"\\?\UNC\fileserver\papers\main doc.pdf"),
+            "file://fileserver/papers/main%20doc.pdf"
         );
     }
 

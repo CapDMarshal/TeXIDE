@@ -140,6 +140,7 @@ fn verify_synctex_archive(pdf_path: &Path) -> Result<(), SyncTexError> {
 
 async fn run_synctex_command(cwd: &Path, args: &[&str]) -> Result<String, SyncTexError> {
     let mut cmd = Command::new("synctex");
+    crate::compiler::runner::configure_background_command(&mut cmd);
     cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -322,7 +323,12 @@ pub fn parse_inverse_output(
 }
 
 fn resolve_synctex_input_path(raw: &str, project_root: &Path) -> PathBuf {
-    let candidate = Path::new(raw);
+    let normalized_raw = if cfg!(windows) {
+        raw.to_string()
+    } else {
+        raw.replace('\\', "/")
+    };
+    let candidate = Path::new(&normalized_raw);
     let joined = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
@@ -410,6 +416,22 @@ SyncTeX result end
         );
         assert_eq!(target.line, 88);
         assert_eq!(target.column, 0);
+    }
+
+    #[test]
+    fn normalizes_windows_backslash_subpaths_in_synctex_edit() {
+        let root = Path::new("/tmp/report");
+        let sample = "\
+SyncTeX result begin
+Input:.\\chapters\\bab1.tex
+Line:19
+Column:4
+SyncTeX result end
+";
+        let target = parse_inverse_output(sample, root).expect("parse backslash path");
+        assert_eq!(target.file, PathBuf::from("/tmp/report/chapters/bab1.tex"));
+        assert_eq!(target.line, 19);
+        assert_eq!(target.column, 4);
     }
 
     #[test]

@@ -36,7 +36,7 @@ jobs:
       - name: Build release binary
         run: cargo build --release --locked
 
-      - name: Stage release tarball and SHA256SUMS
+      - name: Stage Linux release tarball
         run: |
           STAGE="texide-${GITHUB_REF_NAME}-x86_64-linux-gnu"
           STAGE_DIR="dist/$STAGE"
@@ -53,22 +53,131 @@ jobs:
           cp README.md LICENSE "$STAGE_DIR/"
 
           tar -C dist -czf "dist/$STAGE.tar.gz" "$STAGE"
-          (cd dist && sha256sum "$STAGE.tar.gz" > SHA256SUMS)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-dist
+          path: dist/*.tar.gz
+
+  build-windows-x86_64:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-rust
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-gtksourceview5
+            mingw-w64-ucrt-x86_64-poppler
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            zip
+
+      - name: Build and test Windows binary
+        run: |
+          cargo test --locked
+          cargo build --release --locked
+
+      - name: Stage Windows portable bundle and ZIP
+        run: |
+          STAGE="texide-${GITHUB_REF_NAME}-x86_64-windows"
+          STAGE_DIR="dist/$STAGE"
+          mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/share/icons/hicolor" "$STAGE_DIR/lib"
+
+          cp target/release/texide.exe "$STAGE_DIR/bin/texide.exe"
+          strip "$STAGE_DIR/bin/texide.exe"
+
+          # Copy helper executables required by GLib/GIO on Windows if present
+          for helper in gspawn-win64-helper.exe gspawn-win64-helper-console.exe gdbus.exe; do
+            if [ -f "/ucrt64/bin/$helper" ]; then
+              cp "/ucrt64/bin/$helper" "$STAGE_DIR/bin/"
+            fi
+          done
+
+          # Collect all transitive UCRT64 DLLs referenced by texide.exe and gdk-pixbuf loaders
+          {
+            ldd target/release/texide.exe
+            find /ucrt64/lib/gdk-pixbuf-2.0 -name '*.dll' -exec ldd {} + 2>/dev/null || true
+          } | awk '/\/ucrt64\/bin\// {print $3}' | sort -u | xargs -r -I{} cp -u "{}" "$STAGE_DIR/bin/"
+
+          # Bundle GtkSourceView 5 language specs & color schemes (including Adwaita-dark)
+          cp -r /ucrt64/share/gtksourceview-5 "$STAGE_DIR/share/"
+
+          # Bundle and compile GLib schemas
+          mkdir -p "$STAGE_DIR/share/glib-2.0"
+          cp -r /ucrt64/share/glib-2.0/schemas "$STAGE_DIR/share/glib-2.0/"
+          glib-compile-schemas "$STAGE_DIR/share/glib-2.0/schemas"
+
+          # Bundle GdkPixbuf loaders with portable relative loaders.cache
+          cp -r /ucrt64/lib/gdk-pixbuf-2.0 "$STAGE_DIR/lib/"
+          find "$STAGE_DIR/lib/gdk-pixbuf-2.0" -name 'loaders.cache' -exec sed -i 's|/ucrt64/||g' {} +
+
+          # Bundle TeXIDE hicolor icons and Adwaita symbolic/scalable icons
+          cp -r assets/icons/hicolor/* "$STAGE_DIR/share/icons/hicolor/"
+          if [ -d /ucrt64/share/icons/Adwaita ]; then
+            mkdir -p "$STAGE_DIR/share/icons/Adwaita"
+            cp /ucrt64/share/icons/Adwaita/index.theme "$STAGE_DIR/share/icons/Adwaita/" || true
+            for subdir in symbolic scalable; do
+              if [ -d "/ucrt64/share/icons/Adwaita/$subdir" ]; then
+                cp -r "/ucrt64/share/icons/Adwaita/$subdir" "$STAGE_DIR/share/icons/Adwaita/"
+              fi
+            done
+          fi
+          gtk4-update-icon-cache -f -t "$STAGE_DIR/share/icons/hicolor" || true
+          gtk4-update-icon-cache -f -t "$STAGE_DIR/share/icons/Adwaita" || true
+
+          cp assets/icon.ico README.md LICENSE "$STAGE_DIR/"
+
+          (cd dist && zip -r "${STAGE}.zip" "$STAGE")
+
+      - name: Build Windows Inno Setup installer
+        shell: pwsh
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $ver = $tag.TrimStart('v')
+          if ($ver -notmatch '^\d+\.\d+\.\d+') { $ver = "0.1.0" }
+          $stageDir = (Resolve-Path "dist\texide-$tag-x86_64-windows").Path
+          $outDir = (Resolve-Path "dist").Path
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "iscc" }
+          & $iscc `
+            "/DMyAppVersion=$ver" `
+            "/DMyStageDir=$stageDir" `
+            "/DMyOutputDir=$outDir" `
+            "/DMyOutputBaseFilename=TeXIDE-$tag-x86_64-setup" `
+            "packaging\windows\texide.iss"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-dist
+          path: |
+            dist/*.zip
+            dist/*-setup.exe
+
+  publish-release:
+    needs: [build-linux-x86_64, build-windows-x86_64]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate combined SHA256SUMS
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS
 
       - name: Publish GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            dist/*.tar.gz
-            dist/SHA256SUMS
+          files: release-assets/*
           generate_release_notes: true
-
-      - name: Upload workflow artifact (manual dispatch)
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: texide-${{ github.ref_name }}-x86_64-linux-gnu
-          path: |
-            dist/*.tar.gz
-            dist/SHA256SUMS

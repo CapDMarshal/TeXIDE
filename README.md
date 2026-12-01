@@ -4,7 +4,7 @@
   <h1>TeXIDE (<code>texide</code>)</h1>
 
   <p>
-    <strong>A lightweight, 100% offline, keyboard-first 3-in-1 LaTeX Editor, HiDPI PDF Viewer, and PDF Converter for Linux.</strong>
+    <strong>A lightweight, 100% offline, keyboard-first 3-in-1 LaTeX Editor, HiDPI PDF Viewer, and PDF Converter for Linux and Windows.</strong>
   </p>
 
   <p>
@@ -90,11 +90,21 @@ sudo dnf install gtk4 gtksourceview5 poppler-glib texlive-scheme-basic latexmk
 sudo dnf install gtk4-devel gtksourceview5-devel poppler-glib-devel pkgconf-pkg-config
 ```
 
+### Windows (`x86_64`)
+Prebuilt Windows releases bundle GTK4, GtkSourceView 5, and Poppler DLLs. You only need a local TeX distribution:
+- Install **TeX Live for Windows** (includes `latexmk` and `synctex`) or **MiKTeX** + **Strawberry Perl** (required by `latexmk`).
+- *(Optional)* Install [`texlab`](https://github.com/latex-lsp/texlab) on your `PATH` for LSP completions and diagnostics.
+
 ---
 
 ## Installation
 
-### Prebuilt Release Tarball (Recommended — No Rust Required)
+### Windows Installer or Portable ZIP
+Download either release artifact from [GitHub Releases](https://github.com/CapDMarshal/TeXIDE/releases):
+- **Installer:** `TeXIDE-vX.Y.Z-x86_64-setup.exe` (per-user install without admin rights, optional Start Menu shortcut, `PATH` entry, and `.tex` file association)
+- **Portable:** `texide-vX.Y.Z-x86_64-windows.zip` (extract anywhere and run `bin\texide.exe`)
+
+### Linux Prebuilt Release Tarball (Recommended — No Rust Required)
 Download `texide-vX.Y.Z-x86_64-linux-gnu.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/CapDMarshal/TeXIDE/releases), verify the checksum, and run the bundled installer:
 ```bash
 sha256sum -c SHA256SUMS

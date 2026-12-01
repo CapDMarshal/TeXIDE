@@ -63,6 +63,7 @@ impl TexLabClient {
         evt_tx: async_channel::Sender<AppEvent>,
     ) -> Result<Self, LspError> {
         let mut cmd = Command::new("texlab");
+        crate::compiler::runner::configure_background_command(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -431,9 +432,19 @@ pub fn path_to_lsp_uri(path: &Path) -> Result<Uri, LspError> {
 }
 
 fn lsp_uri_to_path(uri: &Uri) -> PathBuf {
-    let raw = uri.as_str();
+    PathBuf::from(decode_lsp_file_uri_str(uri.as_str()))
+}
+
+fn decode_lsp_file_uri_str(raw: &str) -> String {
     let stripped = raw.strip_prefix("file://").unwrap_or(raw);
-    PathBuf::from(percent_decode(stripped))
+    let decoded = percent_decode(stripped);
+    let bytes = decoded.as_bytes();
+    // Strip leading slash before Windows drive letters (`file:///C:/...` -> `C:/...`).
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        decoded[1..].to_string()
+    } else {
+        decoded
+    }
 }
 
 fn percent_decode(input: &str) -> String {
@@ -553,5 +564,17 @@ mod tests {
         assert_eq!(diags[0].severity, DiagnosticSeverity::Error);
         assert_eq!(diags[1].line, 5);
         assert_eq!(diags[1].severity, DiagnosticSeverity::Info);
+    }
+
+    #[test]
+    fn decodes_windows_drive_letter_lsp_uris() {
+        assert_eq!(
+            decode_lsp_file_uri_str("file:///C:/Users/My%20Paper/main.tex"),
+            "C:/Users/My Paper/main.tex"
+        );
+        assert_eq!(
+            decode_lsp_file_uri_str("file:///home/user/main.tex"),
+            "/home/user/main.tex"
+        );
     }
 }

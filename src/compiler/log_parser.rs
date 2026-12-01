@@ -266,11 +266,23 @@ fn looks_like_tex_path(raw: &str) -> bool {
         || lower.ends_with(".cls")
         || lower.ends_with(".sty")
         || raw.starts_with("./")
+        || raw.starts_with(".\\")
         || raw.starts_with('/')
+        || is_windows_drive_path(raw)
+}
+
+fn is_windows_drive_path(raw: &str) -> bool {
+    let b = raw.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
 }
 
 fn resolve_path(raw: &str, root_dir: &Path) -> PathBuf {
-    let candidate = Path::new(raw);
+    let normalized_raw = if cfg!(windows) {
+        raw.to_string()
+    } else {
+        raw.replace('\\', "/")
+    };
+    let candidate = Path::new(&normalized_raw);
     let joined = if candidate.is_absolute() {
         candidate.to_path_buf()
     } else {
@@ -406,5 +418,20 @@ Package biblatex Warning: Please (re)run Biber on the file:
         assert_eq!(diags.len(), 1);
         assert_eq!(diags[0].line, 12);
         assert_eq!(diags[0].severity, DiagnosticSeverity::Error);
+    }
+
+    #[test]
+    fn normalizes_windows_backslash_paths_in_file_line_errors() {
+        let root_dir = Path::new("/tmp/report");
+        let root_tex = Path::new("/tmp/report/main.tex");
+        let stdout = ".\\chapters\\bab1.tex:27: Missing $ inserted.\n";
+
+        let diags = parse_diagnostics(stdout, "", None, root_dir, root_tex);
+        assert_eq!(diags.len(), 1);
+        assert_eq!(
+            diags[0].file,
+            PathBuf::from("/tmp/report/chapters/bab1.tex")
+        );
+        assert_eq!(diags[0].line, 27);
     }
 }

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod app;
 mod cli;
 mod compiler;
@@ -20,12 +22,37 @@ use crate::ui::window::MainWindow;
 
 const APP_ID: &str = "io.github.capdmarshal.TeXIDE";
 
+#[cfg(windows)]
+fn attach_parent_console_on_windows() {
+    unsafe extern "system" {
+        fn AttachConsole(dw_process_id: u32) -> i32;
+    }
+    // ATTACH_PARENT_PROCESS = u32::MAX; attaches headless CLI output to parent PowerShell/CMD.
+    unsafe {
+        let _ = AttachConsole(u32::MAX);
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console_on_windows() {}
+
 fn main() -> ExitCode {
+    // Attach parent terminal on Windows when invoked with CLI flags or `convert` subcommand.
+    if std::env::args_os().skip(1).any(|arg| {
+        matches!(
+            arg.to_str(),
+            Some("convert" | "help" | "-h" | "--help" | "-V" | "--version")
+        )
+    }) {
+        attach_parent_console_on_windows();
+    }
+
     // Parse CLI arguments strictly before initializing GTK4 so headless commands
     // never touch display servers or Wayland sockets.
     let cli = Cli::parse();
 
     if let Some(Commands::Convert(args)) = cli.command {
+        attach_parent_console_on_windows();
         let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()
