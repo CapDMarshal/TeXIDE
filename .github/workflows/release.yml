@@ -20,8 +20,10 @@ jobs:
 
       - name: Install GTK4, GtkSourceView5, Poppler, and TeX dependencies
         run: |
+          sudo sed -i -E 's|https?://([^/]+\.)?(archive|security)\.ubuntu\.com/ubuntu/?|http://mirrors.edge.kernel.org/ubuntu/|g' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources 2>/dev/null || true
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends --fix-missing \
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
             libgtk-4-dev \
             libgtksourceview-5-dev \
             libpoppler-glib-dev \
