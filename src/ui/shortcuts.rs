@@ -26,6 +26,7 @@ pub struct ShortcutHandlers {
     pub on_fit_width: Box<dyn Fn() + 'static>,
     pub on_find: Box<dyn Fn() + 'static>,
     pub on_replace: Box<dyn Fn() + 'static>,
+    pub on_help: Box<dyn Fn() + 'static>,
     pub on_escape: Box<dyn Fn() -> bool + 'static>,
 }
 
@@ -80,6 +81,16 @@ pub fn attach_window_shortcuts(window: &gtk4::ApplicationWindow, handlers: Short
     add_action_shortcut(&controller, "<Control>0", handlers.on_fit_width);
     add_action_shortcut(&controller, "<Control>f", handlers.on_find);
     add_action_shortcut(&controller, "<Control>h", handlers.on_replace);
+    add_multi_shortcut(
+        &controller,
+        &[
+            "F1",
+            "<Control>question",
+            "<Control><Shift>question",
+            "<Control><Shift>slash",
+        ],
+        handlers.on_help,
+    );
 
     // Support both `Ctrl+=` (unshifted) and `Ctrl++` (shifted) for Zoom In.
     add_multi_shortcut(

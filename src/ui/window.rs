@@ -14,6 +14,7 @@ use crate::compiler::runner::BuildRequest;
 use crate::synctex::bridge::{SyncTexForwardRequest, SyncTexInverseRequest};
 use crate::ui::diagnostics::DiagnosticsPanel;
 use crate::ui::editor::EditorPane;
+use crate::ui::help::create_help_window;
 use crate::ui::pdf_view::PdfViewerPane;
 use crate::ui::shortcuts::{ShortcutHandlers, attach_window_shortcuts};
 use crate::ui::sidebar::{ProjectSidebar, is_editable_source_file};
@@ -62,6 +63,7 @@ pub struct MainWindow {
     state: Rc<RefCell<AppState>>,
     cmd_tx: async_channel::Sender<AppCommand>,
     debounce_source: Rc<RefCell<Option<glib::SourceId>>>,
+    help_window: Rc<RefCell<Option<gtk4::Window>>>,
 }
 
 impl MainWindow {
@@ -195,6 +197,11 @@ impl MainWindow {
             .tooltip_text("Preferences (~/.config/texide/config.toml)")
             .build();
 
+        let help_btn = gtk4::Button::builder()
+            .label("?")
+            .tooltip_text("Help & Shortcuts (F1)")
+            .build();
+
         let header = gtk4::HeaderBar::new();
         header.pack_start(&sidebar_toggle_btn);
         header.pack_start(&open_btn);
@@ -203,6 +210,7 @@ impl MainWindow {
         header.set_title_widget(Some(&layout_box));
 
         header.pack_end(&prefs_btn);
+        header.pack_end(&help_btn);
         header.pack_end(&diag_toggle_btn);
         header.pack_end(&auto_export_btn);
         header.pack_end(&export_box);
@@ -334,6 +342,7 @@ impl MainWindow {
             state,
             cmd_tx,
             debounce_source: Rc::new(RefCell::new(None)),
+            help_window: Rc::new(RefCell::new(None)),
         };
 
         *controller_slot.borrow_mut() = Some(controller.clone());
@@ -345,6 +354,7 @@ impl MainWindow {
             &save_as_btn,
             &build_btn,
             &export_as_btn,
+            &help_btn,
         );
         controller.spawn_event_pump(evt_rx);
         controller.apply_layout_mode(layout_mode);
@@ -520,6 +530,7 @@ impl MainWindow {
         save_as_btn: &gtk4::Button,
         build_btn: &gtk4::Button,
         export_as_btn: &gtk4::Button,
+        help_btn: &gtk4::Button,
     ) {
         let this = self.clone();
         self.editor.buffer().connect_modified_changed(move |buf| {
@@ -539,7 +550,7 @@ impl MainWindow {
                 return;
             }
             this.notify_lsp_did_change();
-            if this.editor.should_auto_trigger_completion() {
+            if this.editor.handle_buffer_change_for_completion() {
                 this.request_lsp_completion();
             }
             this.schedule_auto_compile();
@@ -686,7 +697,13 @@ impl MainWindow {
         let fit_width_cb = self.clone();
         let find_cb = self.clone();
         let replace_cb = self.clone();
+        let help_cb = self.clone();
         let escape_cb = self.clone();
+
+        let help_btn_cb = self.clone();
+        help_btn.connect_clicked(move |_| {
+            help_btn_cb.show_help_dialog();
+        });
 
         attach_window_shortcuts(
             &self.window,
@@ -709,7 +726,10 @@ impl MainWindow {
                     sidebar_cb.set_sidebar_visible(next);
                 }),
                 on_forward_sync: Box::new(move || fwd_sync_cb.dispatch_forward_sync()),
-                on_trigger_completion: Box::new(move || comp_cb.request_lsp_completion()),
+                on_trigger_completion: Box::new(move || {
+                    comp_cb.editor.prepare_manual_completion();
+                    comp_cb.request_lsp_completion();
+                }),
                 on_focus_next_pane: Box::new(move || next_pane_cb.cycle_focus(true)),
                 on_focus_prev_pane: Box::new(move || prev_pane_cb.cycle_focus(false)),
                 on_focus_sidebar: Box::new(move || focus_sb_cb.focus_pane(FocusPane::Sidebar)),
@@ -723,8 +743,9 @@ impl MainWindow {
                 on_fit_width: Box::new(move || fit_width_cb.pdf_view.set_fit_width()),
                 on_find: Box::new(move || find_cb.editor.show_find(false)),
                 on_replace: Box::new(move || replace_cb.editor.show_find(true)),
+                on_help: Box::new(move || help_cb.show_help_dialog()),
                 on_escape: Box::new(move || {
-                    escape_cb.editor.hide_completions() || escape_cb.editor.hide_find()
+                    escape_cb.editor.dismiss_completions_by_user() || escape_cb.editor.hide_find()
                 }),
             },
         );
@@ -971,7 +992,9 @@ impl MainWindow {
                             error_count: errors.max(1),
                         };
                     }
-                    self.diagnostics.set_visible(true);
+                    if !self.editor.is_completion_visible() {
+                        self.diagnostics.set_visible(true);
+                    }
                     self.set_status(&format!(
                         "Build failed ({errors} errors, {warnings} warnings) in {} ms",
                         result.duration_ms
@@ -1300,6 +1323,10 @@ impl MainWindow {
         let source_id =
             glib::timeout_add_local_once(Duration::from_millis(debounce_ms), move || {
                 this.debounce_source.borrow_mut().take();
+                if this.editor.is_completion_visible() {
+                    this.schedule_auto_compile();
+                    return;
+                }
                 this.trigger_build_if_saved_on_disk();
             });
         *self.debounce_source.borrow_mut() = Some(source_id);
@@ -1312,6 +1339,7 @@ impl MainWindow {
     }
 
     fn trigger_build_interactive(&self) {
+        self.editor.hide_completions();
         self.cancel_debounce_timer();
 
         let active_path = { self.state.borrow().active_file.clone() };
@@ -1821,6 +1849,37 @@ impl MainWindow {
                 _ => {}
             },
         );
+    }
+
+    fn show_help_dialog(&self) {
+        self.editor.hide_completions();
+        if let Some(existing) = { self.help_window.borrow().clone() } {
+            existing.present();
+            return;
+        }
+        let this_insert = self.clone();
+        let this_close = self.clone();
+        let win = create_help_window(
+            &self.window,
+            move |snippet| {
+                this_insert.editor.insert_snippet(snippet);
+                this_insert.window.present();
+                this_insert.focus_pane(FocusPane::Editor);
+            },
+            move || {
+                {
+                    *this_close.help_window.borrow_mut() = None;
+                }
+                let layout = { this_close.state.borrow().layout_mode };
+                this_close.window.present();
+                if layout != LayoutMode::ViewerOnly {
+                    this_close.editor.focus();
+                }
+            },
+        );
+        {
+            *self.help_window.borrow_mut() = Some(win);
+        }
     }
 
     fn refresh_title(&self) {

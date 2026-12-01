@@ -167,6 +167,7 @@ texide convert main.tex --keep-build
 | `Ctrl+Space` | Trigger `texlab` Autocompletion |
 | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Zoom In / Zoom Out / Fit Width |
 | `F6` / `Shift+F6` / `Ctrl+Shift+1..4` | Cycle or Jump Focus Across Panes |
+| `F1` / `Ctrl+?` | Open Help & Command Reference |
 
 ---
 

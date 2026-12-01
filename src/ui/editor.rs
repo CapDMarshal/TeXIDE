@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use gtk4::{gio, glib};
+use gtk4::{gdk, gio, glib};
 use sourceview5::prelude::*;
 use thiserror::Error;
 
@@ -43,8 +43,13 @@ pub struct EditorPane {
     replace_entry: gtk4::Entry,
     match_label: gtk4::Label,
     completion_popover: gtk4::Popover,
+    completion_scroll: gtk4::ScrolledWindow,
     completion_list: gtk4::ListBox,
+    completion_raw_items: Rc<RefCell<Vec<CompletionCandidate>>>,
     completion_items: Rc<RefCell<Vec<CompletionCandidate>>>,
+    completion_active: Rc<Cell<bool>>,
+    completion_suppressed: Rc<Cell<bool>>,
+    completion_inserting: Rc<Cell<bool>>,
     loading: Rc<Cell<bool>>,
 }
 
@@ -103,20 +108,27 @@ impl EditorPane {
             .selection_mode(gtk4::SelectionMode::Single)
             .activate_on_single_click(true)
             .hexpand(true)
+            .can_focus(false)
+            .focusable(false)
+            .focus_on_click(false)
             .build();
         let completion_scroll = gtk4::ScrolledWindow::builder()
             .min_content_width(260)
             .max_content_width(420)
-            .min_content_height(120)
+            .min_content_height(36)
             .max_content_height(240)
             .propagate_natural_width(true)
             .propagate_natural_height(true)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .hscrollbar_policy(gtk4::PolicyType::Never)
+            .can_focus(false)
+            .focusable(false)
             .child(&completion_list)
             .build();
         let completion_popover = gtk4::Popover::builder()
-            .autohide(true)
+            .autohide(false)
+            .can_focus(false)
+            .focusable(false)
             .has_arrow(false)
             .position(gtk4::PositionType::Bottom)
             .child(&completion_scroll)
@@ -222,8 +234,13 @@ impl EditorPane {
             replace_entry,
             match_label,
             completion_popover,
+            completion_scroll,
             completion_list,
+            completion_raw_items: Rc::new(RefCell::new(Vec::new())),
             completion_items: Rc::new(RefCell::new(Vec::new())),
+            completion_active: Rc::new(Cell::new(false)),
+            completion_suppressed: Rc::new(Cell::new(false)),
+            completion_inserting: Rc::new(Cell::new(false)),
             loading: Rc::new(Cell::new(false)),
         };
 
@@ -247,9 +264,68 @@ impl EditorPane {
             };
             let candidate = { pane.completion_items.borrow().get(idx).cloned() };
             if let Some(item) = candidate {
-                pane.insert_completion(&item);
+                pane.accept_completion_candidate(&item);
+            } else {
+                pane.hide_completions();
             }
-            pane.hide_completions();
+        });
+
+        let key_ctrl = gtk4::EventControllerKey::new();
+        key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        let pane_key = self.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _keycode, modifiers| {
+            if !pane_key.completion_popover.is_visible() {
+                return glib::Propagation::Proceed;
+            }
+            if modifiers.contains(gdk::ModifierType::CONTROL_MASK)
+                || modifiers.contains(gdk::ModifierType::ALT_MASK)
+            {
+                return glib::Propagation::Proceed;
+            }
+
+            match key {
+                gdk::Key::Down | gdk::Key::KP_Down => {
+                    pane_key.move_completion_selection(1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Up | gdk::Key::KP_Up => {
+                    pane_key.move_completion_selection(-1);
+                    glib::Propagation::Stop
+                }
+                gdk::Key::Tab | gdk::Key::ISO_Left_Tab | gdk::Key::Return | gdk::Key::KP_Enter => {
+                    if pane_key.accept_selected_completion() {
+                        glib::Propagation::Stop
+                    } else {
+                        pane_key.hide_completions();
+                        glib::Propagation::Proceed
+                    }
+                }
+                gdk::Key::Escape => {
+                    pane_key.dismiss_completions_by_user();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        self.view.add_controller(key_ctrl);
+
+        let focus_ctrl = gtk4::EventControllerFocus::new();
+        let pane_focus = self.clone();
+        focus_ctrl.connect_leave(move |_| {
+            pane_focus.hide_completions();
+        });
+        self.view.add_controller(focus_ctrl);
+
+        let pane_cursor = self.clone();
+        self.buffer.connect_cursor_position_notify(move |_| {
+            if pane_cursor.loading.get() || pane_cursor.completion_inserting.get() {
+                return;
+            }
+            if pane_cursor.completion_popover.is_visible()
+                && pane_cursor.active_completion_prefix().is_none()
+            {
+                pane_cursor.hide_completions();
+            }
         });
     }
 
@@ -361,6 +437,8 @@ impl EditorPane {
             path: path.to_path_buf(),
             source,
         })?;
+        self.hide_completions();
+        self.completion_suppressed.set(false);
         self.loading.set(true);
         self.buffer.begin_irreversible_action();
         self.buffer.set_text(&contents);
@@ -374,6 +452,8 @@ impl EditorPane {
 
     /// Clears the buffer to an empty, unmodified document.
     pub fn clear_new(&self) {
+        self.hide_completions();
+        self.completion_suppressed.set(false);
         self.loading.set(true);
         self.buffer.begin_irreversible_action();
         self.buffer.set_text("");
@@ -423,34 +503,99 @@ impl EditorPane {
         (line, col)
     }
 
-    /// Returns `true` when typing immediately precedes a LaTeX completion trigger (`\` or `\cmd{`).
-    pub fn should_auto_trigger_completion(&self) -> bool {
+    fn line_text_before_cursor(&self) -> String {
         let mark = self.buffer.get_insert();
         let cursor = self.buffer.iter_at_mark(&mark);
         let mut line_start = cursor;
         line_start.set_line_offset(0);
-        let prefix = self.buffer.text(&line_start, &cursor, false);
-        prefix.ends_with('\\')
-            || prefix.ends_with("\\cite{")
-            || prefix.ends_with("\\ref{")
-            || prefix.ends_with("\\eqref{")
-            || prefix.ends_with("\\begin{")
-            || prefix.ends_with("\\input{")
+        self.buffer.text(&line_start, &cursor, false).to_string()
     }
 
-    /// Displays `texlab` completion candidates anchored at the current cursor position.
+    /// Returns the active completion query prefix before the cursor (`""` right after `\` or `\cmd{`),
+    /// or `None` when the cursor is not inside a LaTeX completion context.
+    pub fn active_completion_prefix(&self) -> Option<String> {
+        let before = self.line_text_before_cursor();
+        extract_completion_prefix(&before).map(str::to_string)
+    }
+
+    /// Returns `true` while the completion popover is currently visible.
+    pub fn is_completion_visible(&self) -> bool {
+        self.completion_popover.is_visible()
+    }
+
+    /// Arms completion state for a manual completion shortcut (`Ctrl+Space`).
+    pub fn prepare_manual_completion(&self) {
+        self.completion_suppressed.set(false);
+        self.completion_active.set(true);
+    }
+
+    /// Updates completion filtering on buffer edits and returns `true` when `window.rs`
+    /// should request updated candidates from `texlab`.
+    pub fn handle_buffer_change_for_completion(&self) -> bool {
+        if self.completion_inserting.get() {
+            return false;
+        }
+        let before = self.line_text_before_cursor();
+        let Some(query) = extract_completion_prefix(&before) else {
+            self.completion_suppressed.set(false);
+            self.hide_completions();
+            return false;
+        };
+
+        if is_fresh_completion_trigger(&before) {
+            self.completion_suppressed.set(false);
+            self.completion_active.set(true);
+            return true;
+        }
+
+        if self.completion_active.get() && !self.completion_suppressed.get() {
+            self.apply_filtered_completions(query, true);
+            return true;
+        }
+
+        false
+    }
+
+    /// Stores `texlab` completion candidates, filters & ranks them against the active prefix,
+    /// and updates the non-focus-stealing completion popover.
     pub fn show_completions(&self, items: &[CompletionCandidate]) {
-        if items.is_empty() {
+        if !self.completion_active.get() || self.completion_suppressed.get() || items.is_empty() {
             self.hide_completions();
             return;
         }
+
+        let query = self.active_completion_prefix().unwrap_or_default();
+        {
+            *self.completion_raw_items.borrow_mut() = items.to_vec();
+        }
+        self.apply_filtered_completions(&query, false);
+    }
+
+    fn apply_filtered_completions(&self, query: &str, keep_active_if_empty: bool) {
+        let filtered = {
+            let raw = self.completion_raw_items.borrow();
+            filter_and_rank_completions(&raw, query)
+        };
 
         while let Some(child) = self.completion_list.first_child() {
             self.completion_list.remove(&child);
         }
 
-        let stored: Vec<CompletionCandidate> = items.iter().take(25).cloned().collect();
-        for item in &stored {
+        if filtered.is_empty() {
+            {
+                self.completion_items.borrow_mut().clear();
+            }
+            if !keep_active_if_empty {
+                self.completion_active.set(false);
+            }
+            if self.completion_popover.is_visible() {
+                self.completion_popover.popdown();
+            }
+            return;
+        }
+
+        let displayed: Vec<CompletionCandidate> = filtered.into_iter().take(30).collect();
+        for item in &displayed {
             let label = gtk4::Label::builder()
                 .label(&item.label)
                 .xalign(0.0)
@@ -466,6 +611,8 @@ impl EditorPane {
                 .margin_top(4)
                 .margin_bottom(4)
                 .hexpand(true)
+                .can_focus(false)
+                .focusable(false)
                 .build();
             row_box.append(&label);
 
@@ -486,12 +633,20 @@ impl EditorPane {
             }
 
             let row = gtk4::ListBoxRow::new();
+            row.set_can_focus(false);
+            row.set_focusable(false);
+            row.set_focus_on_click(false);
             row.set_child(Some(&row_box));
             self.completion_list.append(&row);
         }
 
         {
-            *self.completion_items.borrow_mut() = stored;
+            *self.completion_items.borrow_mut() = displayed;
+        }
+
+        if let Some(first_row) = self.completion_list.row_at_index(0) {
+            self.completion_list.select_row(Some(&first_row));
+            self.completion_scroll.vadjustment().set_value(0.0);
         }
 
         let iter = self.buffer.iter_at_mark(&self.buffer.get_insert());
@@ -506,17 +661,112 @@ impl EditorPane {
                 1,
                 loc.height().max(1),
             )));
-        self.completion_popover.popup();
+        if !self.completion_popover.is_visible() {
+            self.completion_popover.popup();
+        }
+    }
+
+    fn move_completion_selection(&self, delta: i32) {
+        let len = { self.completion_items.borrow().len() };
+        if len == 0 {
+            return;
+        }
+        let current = self
+            .completion_list
+            .selected_row()
+            .and_then(|r| usize::try_from(r.index()).ok())
+            .unwrap_or(0);
+        let next = if delta >= 0 {
+            (current + 1) % len
+        } else if current == 0 {
+            len - 1
+        } else {
+            current - 1
+        };
+        if let Some(row) = self
+            .completion_list
+            .row_at_index(i32::try_from(next).unwrap_or(0))
+        {
+            self.completion_list.select_row(Some(&row));
+            self.scroll_completion_row_into_view(&row);
+        }
+    }
+
+    fn scroll_completion_row_into_view(&self, row: &gtk4::ListBoxRow) {
+        let Some(bounds) = row.compute_bounds(&self.completion_list) else {
+            return;
+        };
+        let vadj = self.completion_scroll.vadjustment();
+        let row_top = f64::from(bounds.y());
+        let row_bottom = row_top + f64::from(bounds.height());
+        let view_top = vadj.value();
+        let page_size = vadj.page_size();
+        if row_top < view_top {
+            vadj.set_value(row_top);
+        } else if page_size > 0.0 && row_bottom > view_top + page_size {
+            vadj.set_value(row_bottom - page_size);
+        }
+    }
+
+    fn accept_selected_completion(&self) -> bool {
+        let idx = self
+            .completion_list
+            .selected_row()
+            .and_then(|r| usize::try_from(r.index()).ok())
+            .unwrap_or(0);
+        let candidate = { self.completion_items.borrow().get(idx).cloned() };
+        let Some(item) = candidate else {
+            return false;
+        };
+        self.accept_completion_candidate(&item);
+        true
+    }
+
+    fn accept_completion_candidate(&self, item: &CompletionCandidate) {
+        self.completion_inserting.set(true);
+        self.completion_suppressed.set(false);
+        self.hide_completions();
+        self.insert_completion(item);
+        self.completion_inserting.set(false);
+    }
+
+    /// Dismisses completions on explicit `Esc` and keeps them suppressed until the next trigger.
+    pub fn dismiss_completions_by_user(&self) -> bool {
+        self.completion_suppressed.set(true);
+        self.hide_completions()
     }
 
     /// Hides the completion popup if currently open, returning `true` if it was visible.
     pub fn hide_completions(&self) -> bool {
-        if !self.completion_popover.is_visible() {
-            return false;
+        let was_visible = self.completion_popover.is_visible();
+        self.completion_active.set(false);
+        {
+            self.completion_raw_items.borrow_mut().clear();
+            self.completion_items.borrow_mut().clear();
         }
-        self.completion_popover.popdown();
-        self.view.grab_focus();
-        true
+        while let Some(child) = self.completion_list.first_child() {
+            self.completion_list.remove(&child);
+        }
+        if was_visible {
+            self.completion_popover.popdown();
+        }
+        was_visible
+    }
+
+    /// Inserts a snippet from the Help reference at the cursor (replacing any selection).
+    pub fn insert_snippet(&self, snippet: &str) {
+        self.completion_inserting.set(true);
+        self.hide_completions();
+        self.buffer.begin_user_action();
+        self.buffer.delete_selection(true, true);
+        let mut cursor = self.buffer.iter_at_mark(&self.buffer.get_insert());
+        self.buffer.insert(&mut cursor, snippet);
+        if snippet.ends_with("{}") {
+            cursor.backward_char();
+            self.buffer.place_cursor(&cursor);
+        }
+        self.buffer.end_user_action();
+        self.completion_inserting.set(false);
     }
 
     fn insert_completion(&self, item: &CompletionCandidate) {
@@ -530,7 +780,7 @@ impl EditorPane {
         let mut chars_to_remove = before
             .chars()
             .rev()
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-'))
+            .take_while(|&c| is_completion_token_char(c))
             .count();
 
         let remaining_len = before.chars().count().saturating_sub(chars_to_remove);
@@ -550,7 +800,6 @@ impl EditorPane {
         }
         self.buffer.insert(&mut del_start, text_to_insert);
         self.buffer.end_user_action();
-        self.view.grab_focus();
     }
 
     /// Moves the cursor to a 1-based line number and scrolls it into view.
@@ -748,5 +997,172 @@ fn apply_preferred_style_scheme(buffer: &sourceview5::Buffer, scheme_override: O
             buffer.set_style_scheme(Some(&scheme));
             return;
         }
+    }
+}
+
+const BRACED_COMPLETION_TRIGGERS: &[&str] = &[
+    "\\cite{",
+    "\\ref{",
+    "\\eqref{",
+    "\\pageref{",
+    "\\autoref{",
+    "\\cref{",
+    "\\begin{",
+    "\\end{",
+    "\\input{",
+    "\\include{",
+    "\\usepackage{",
+    "\\documentclass{",
+    "\\bibliography{",
+];
+
+fn is_completion_token_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | ':' | '-' | '*')
+}
+
+fn has_odd_trailing_backslashes(s: &str) -> bool {
+    s.chars().rev().take_while(|&c| c == '\\').count() % 2 == 1
+}
+
+/// Returns `true` if the cursor sits right on a fresh completion trigger (`\` or `\cmd{`).
+fn is_fresh_completion_trigger(line_before_cursor: &str) -> bool {
+    has_odd_trailing_backslashes(line_before_cursor)
+        || BRACED_COMPLETION_TRIGGERS
+            .iter()
+            .any(|trigger| line_before_cursor.ends_with(trigger))
+}
+
+/// Extracts the active identifier query following `\` or a braced completion trigger.
+pub fn extract_completion_prefix(line_before_cursor: &str) -> Option<&str> {
+    let token_start = line_before_cursor
+        .char_indices()
+        .rev()
+        .take_while(|&(_, c)| is_completion_token_char(c))
+        .last()
+        .map(|(idx, _)| idx)
+        .unwrap_or(line_before_cursor.len());
+
+    let before_token = &line_before_cursor[..token_start];
+    let token = &line_before_cursor[token_start..];
+
+    if has_odd_trailing_backslashes(before_token)
+        || BRACED_COMPLETION_TRIGGERS
+            .iter()
+            .any(|trigger| before_token.ends_with(trigger))
+    {
+        Some(token)
+    } else {
+        None
+    }
+}
+
+/// Filters and ranks LSP completion items against the current typed prefix after `\`.
+///
+/// Order of preference:
+/// 1. Case-insensitive prefix matches (alphabetic commands before punctuation entries)
+/// 2. Case-insensitive substring matches (alphabetic commands before punctuation entries)
+///
+/// Within each tier, exact-case prefixes come first, followed by shorter labels.
+pub fn filter_and_rank_completions(
+    items: &[CompletionCandidate],
+    query: &str,
+) -> Vec<CompletionCandidate> {
+    let query_lower = query.to_ascii_lowercase();
+    let mut ranked: Vec<(u8, bool, usize, String, usize, CompletionCandidate)> = Vec::new();
+
+    for (orig_idx, item) in items.iter().enumerate() {
+        let key = item.label.strip_prefix('\\').unwrap_or(&item.label);
+        let key_lower = key.to_ascii_lowercase();
+        let starts_alpha = key.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+
+        let tier = if query_lower.is_empty() || key_lower.starts_with(&query_lower) {
+            if starts_alpha { 0 } else { 1 }
+        } else if key_lower.contains(&query_lower) {
+            if starts_alpha { 2 } else { 3 }
+        } else {
+            continue;
+        };
+
+        let exact_case_mismatch = query.is_empty() || !key.starts_with(query);
+        ranked.push((
+            tier,
+            exact_case_mismatch,
+            key.len(),
+            key_lower,
+            orig_idx,
+            item.clone(),
+        ));
+    }
+
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+            .then_with(|| a.3.cmp(&b.3))
+            .then_with(|| a.4.cmp(&b.4))
+    });
+
+    ranked.into_iter().map(|entry| entry.5).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cand(label: &str, detail: Option<&str>) -> CompletionCandidate {
+        CompletionCandidate {
+            label: label.to_string(),
+            detail: detail.map(str::to_string),
+            insert_text: None,
+        }
+    }
+
+    #[test]
+    fn extracts_completion_prefix_for_commands_and_braced_arguments() {
+        assert_eq!(extract_completion_prefix("\\"), Some(""));
+        assert_eq!(extract_completion_prefix("Text \\p"), Some("p"));
+        assert_eq!(extract_completion_prefix("\\page"), Some("page"));
+        assert_eq!(extract_completion_prefix("\\begin{eq"), Some("eq"));
+        assert_eq!(
+            extract_completion_prefix("\\begin{equation*"),
+            Some("equation*")
+        );
+
+        // Line breaks (`\\`), trailing whitespace, braces, or unrelated prose arguments dismiss.
+        assert_eq!(extract_completion_prefix("\\\\"), None);
+        assert_eq!(extract_completion_prefix("\\page "), None);
+        assert_eq!(extract_completion_prefix("\\begin{equation}"), None);
+        assert_eq!(extract_completion_prefix("\\section{Intro"), None);
+        assert_eq!(extract_completion_prefix("plain text"), None);
+    }
+
+    #[test]
+    fn filters_and_prioritizes_alphabetic_prefix_matches_over_punctuation_and_substrings() {
+        let items = vec![
+            cand("(", Some("built-in")),
+            cand("newpage", Some("built-in")),
+            cand("pagebreak", Some("built-in")),
+            cand("pageref", Some("built-in")),
+            cand("PageStyle", Some("custom")),
+            cand("p", Some("built-in")),
+            cand("p!", Some("built-in")),
+        ];
+
+        let for_empty = filter_and_rank_completions(&items, "");
+        assert_eq!(for_empty.last().map(|c| c.label.as_str()), Some("("));
+
+        let for_p = filter_and_rank_completions(&items, "p");
+        let labels_p: Vec<&str> = for_p.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(
+            labels_p,
+            vec!["p", "p!", "pageref", "pagebreak", "PageStyle", "newpage"]
+        );
+
+        let for_page = filter_and_rank_completions(&items, "page");
+        let labels_page: Vec<&str> = for_page.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(
+            labels_page,
+            vec!["pageref", "pagebreak", "PageStyle", "newpage"]
+        );
     }
 }

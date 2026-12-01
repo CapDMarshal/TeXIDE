@@ -1,0 +1,1056 @@
+/// A single keyboard shortcut entry displayed in the Help Shortcuts tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShortcutEntry {
+    pub category: &'static str,
+    pub keys: &'static str,
+    pub description: &'static str,
+}
+
+/// A single LaTeX or TeXIDE CLI reference entry with ready-to-copy/insert snippet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CommandEntry {
+    pub category: &'static str,
+    pub syntax: &'static str,
+    pub snippet: &'static str,
+    pub description: &'static str,
+    pub insertable: bool,
+}
+
+pub const SHORTCUT_ENTRIES: &[ShortcutEntry] = &[
+    ShortcutEntry {
+        category: "File",
+        keys: "Ctrl+O",
+        description: "Open .tex file or project folder",
+    },
+    ShortcutEntry {
+        category: "File",
+        keys: "Ctrl+S",
+        description: "Save active file",
+    },
+    ShortcutEntry {
+        category: "File",
+        keys: "Ctrl+Shift+S",
+        description: "Save active file as...",
+    },
+    ShortcutEntry {
+        category: "Editor",
+        keys: "Ctrl+F",
+        description: "Find in active document",
+    },
+    ShortcutEntry {
+        category: "Editor",
+        keys: "Ctrl+H",
+        description: "Find and replace in active document",
+    },
+    ShortcutEntry {
+        category: "Editor",
+        keys: "Ctrl+Space",
+        description: "Trigger texlab LaTeX autocompletion",
+    },
+    ShortcutEntry {
+        category: "Editor",
+        keys: "Up / Down / Tab / Enter",
+        description: "Navigate and accept completion suggestions while typing",
+    },
+    ShortcutEntry {
+        category: "Editor",
+        keys: "Esc",
+        description: "Dismiss completion popup, Find/Replace bar, or dialog",
+    },
+    ShortcutEntry {
+        category: "Build & Export",
+        keys: "Ctrl+B",
+        description: "Compile active LaTeX project with latexmk",
+    },
+    ShortcutEntry {
+        category: "Build & Export",
+        keys: "Ctrl+Shift+E",
+        description: "Quick Export final PDF alongside main .tex",
+    },
+    ShortcutEntry {
+        category: "Build & Export",
+        keys: "Ctrl+E",
+        description: "Export PDF As... (choose output folder and filename)",
+    },
+    ShortcutEntry {
+        category: "Layout & Focus",
+        keys: "Ctrl+1",
+        description: "Split view (Editor + PDF Viewer)",
+    },
+    ShortcutEntry {
+        category: "Layout & Focus",
+        keys: "Ctrl+2",
+        description: "Editor-Only mode",
+    },
+    ShortcutEntry {
+        category: "Layout & Focus",
+        keys: "Ctrl+3",
+        description: "Viewer-Only mode",
+    },
+    ShortcutEntry {
+        category: "Layout & Focus",
+        keys: "Ctrl+\\",
+        description: "Toggle Project Sidebar",
+    },
+    ShortcutEntry {
+        category: "Layout & Focus",
+        keys: "F6 / Shift+F6",
+        description: "Cycle keyboard focus forward / backward across panes",
+    },
+    ShortcutEntry {
+        category: "Layout & Focus",
+        keys: "Ctrl+Shift+1..4",
+        description: "Jump focus to Sidebar (1), Editor (2), Viewer (3), or Diagnostics (4)",
+    },
+    ShortcutEntry {
+        category: "SyncTeX",
+        keys: "Ctrl+J",
+        description: "Forward Search: jump from editor cursor to PDF position",
+    },
+    ShortcutEntry {
+        category: "SyncTeX",
+        keys: "Ctrl+Click",
+        description: "Inverse Search: jump from clicked PDF point to .tex line",
+    },
+    ShortcutEntry {
+        category: "PDF Zoom",
+        keys: "Ctrl+= / Ctrl++",
+        description: "Zoom in PDF preview",
+    },
+    ShortcutEntry {
+        category: "PDF Zoom",
+        keys: "Ctrl+-",
+        description: "Zoom out PDF preview",
+    },
+    ShortcutEntry {
+        category: "PDF Zoom",
+        keys: "Ctrl+0",
+        description: "Fit PDF width to viewer pane",
+    },
+    ShortcutEntry {
+        category: "Help",
+        keys: "F1 / Ctrl+?",
+        description: "Open this Help & Command Reference window",
+    },
+];
+
+const fn tex(
+    category: &'static str,
+    syntax: &'static str,
+    snippet: &'static str,
+    description: &'static str,
+) -> CommandEntry {
+    CommandEntry {
+        category,
+        syntax,
+        snippet,
+        description,
+        insertable: true,
+    }
+}
+
+const fn cli(
+    syntax: &'static str,
+    snippet: &'static str,
+    description: &'static str,
+) -> CommandEntry {
+    CommandEntry {
+        category: "TeXIDE CLI Commands",
+        syntax,
+        snippet,
+        description,
+        insertable: false,
+    }
+}
+
+const CAT_STRUCTURE: &str = "Document Structure & Frontmatter";
+const CAT_FORMAT: &str = "Text Formatting & Font Sizes";
+const CAT_LISTS: &str = "Lists, Quotes & Alignment";
+const CAT_BREAKS: &str = "Page, Line Breaks & Spacing";
+const CAT_MATH: &str = "Math Environments & Operators";
+const CAT_SYMBOLS: &str = "Greek Letters & Common Symbols";
+const CAT_FLOATS: &str = "Figures, Tables & Floats";
+const CAT_REFS: &str = "References, Citations & Links";
+const CAT_MACROS: &str = "Macros & Preamble Utilities";
+
+pub const COMMAND_ENTRIES: &[CommandEntry] = &[
+    // 1. Document Structure & Frontmatter (22)
+    tex(
+        CAT_STRUCTURE,
+        r"\documentclass{...}",
+        r"\documentclass{article}",
+        "Declare document class (article, report, book, beamer)",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\usepackage{...}",
+        r"\usepackage{}",
+        "Load a LaTeX package in the document preamble",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\begin{document}...\end{document}",
+        "\\begin{document}\n\n\\end{document}",
+        "Enclose the main printable document body",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\title{}",
+        r"\title{}",
+        "Define document title for \\maketitle",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\author{}",
+        r"\author{}",
+        "Define document author(s) for \\maketitle",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\date{}",
+        r"\date{\today}",
+        "Set publication date (use \\date{} to omit date)",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\maketitle",
+        r"\maketitle",
+        "Render title, author, and date block",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\part{}",
+        r"\part{}",
+        "Top-level part division (report/book)",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\chapter{}",
+        r"\chapter{}",
+        "Start a numbered chapter (report/book)",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\section{}",
+        r"\section{}",
+        "Start a numbered section heading",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\subsection{}",
+        r"\subsection{}",
+        "Start a numbered subsection heading",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\subsubsection{}",
+        r"\subsubsection{}",
+        "Start a sub-subsection heading",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\paragraph{}",
+        r"\paragraph{}",
+        "Inline run-in paragraph heading",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\tableofcontents",
+        r"\tableofcontents",
+        "Generate table of contents from headings",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\listoffigures",
+        r"\listoffigures",
+        "Generate list of captioned figures",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\listoftables",
+        r"\listoftables",
+        "Generate list of captioned tables",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\appendix",
+        r"\appendix",
+        "Switch subsequent chapters/sections to A, B, C appendix numbering",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\frontmatter",
+        r"\frontmatter",
+        "Start book frontmatter (roman page numbers, unnumbered chapters)",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\mainmatter",
+        r"\mainmatter",
+        "Start book main body (reset arabic page numbering)",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\backmatter",
+        r"\backmatter",
+        "Start book backmatter (bibliography, index)",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\input{}",
+        r"\input{}",
+        "Inline contents of another .tex file without page breaks",
+    ),
+    tex(
+        CAT_STRUCTURE,
+        r"\include{}",
+        r"\include{}",
+        "Insert chapter .tex file starting and ending on a \\clearpage",
+    ),
+    // 2. Text Formatting & Font Sizes (24)
+    tex(CAT_FORMAT, r"\textbf{}", r"\textbf{}", "Bold text"),
+    tex(CAT_FORMAT, r"\textit{}", r"\textit{}", "Italic text"),
+    tex(
+        CAT_FORMAT,
+        r"\underline{}",
+        r"\underline{}",
+        "Underlined text",
+    ),
+    tex(
+        CAT_FORMAT,
+        r"\texttt{}",
+        r"\texttt{}",
+        "Monospace / typewriter text",
+    ),
+    tex(CAT_FORMAT, r"\textsc{}", r"\textsc{}", "Small caps text"),
+    tex(
+        CAT_FORMAT,
+        r"\emph{}",
+        r"\emph{}",
+        "Semantic emphasis (italic inside roman, roman inside italic)",
+    ),
+    tex(
+        CAT_FORMAT,
+        r"\textrm{}",
+        r"\textrm{}",
+        "Roman (serif) font family text",
+    ),
+    tex(CAT_FORMAT, r"\textsf{}", r"\textsf{}", "Sans-serif text"),
+    tex(
+        CAT_FORMAT,
+        r"\textsuperscript{}",
+        r"\textsuperscript{}",
+        "Raised superscript in text mode",
+    ),
+    tex(
+        CAT_FORMAT,
+        r"\textsubscript{}",
+        r"\textsubscript{}",
+        "Lowered subscript in text mode",
+    ),
+    tex(
+        CAT_FORMAT,
+        r"\verb|...|",
+        r"\verb||",
+        "Inline literal verbatim text without escaping",
+    ),
+    tex(
+        CAT_FORMAT,
+        r"\footnote{}",
+        r"\footnote{}",
+        "Insert numbered bottom-of-page footnote",
+    ),
+    tex(
+        CAT_FORMAT,
+        r"\textcolor{color}{}",
+        r"\textcolor{blue}{}",
+        "Colored text (requires xcolor package)",
+    ),
+    tex(
+        CAT_FORMAT,
+        r"\colorbox{color}{}",
+        r"\colorbox{yellow}{}",
+        "Text inside colored highlight box (requires xcolor)",
+    ),
+    tex(CAT_FORMAT, r"\tiny", r"\tiny ", "Font size switch: tiny"),
+    tex(
+        CAT_FORMAT,
+        r"\scriptsize",
+        r"\scriptsize ",
+        "Font size switch: scriptsize",
+    ),
+    tex(
+        CAT_FORMAT,
+        r"\footnotesize",
+        r"\footnotesize ",
+        "Font size switch: footnotesize",
+    ),
+    tex(CAT_FORMAT, r"\small", r"\small ", "Font size switch: small"),
+    tex(
+        CAT_FORMAT,
+        r"\normalsize",
+        r"\normalsize ",
+        "Reset font size to document normal size",
+    ),
+    tex(CAT_FORMAT, r"\large", r"\large ", "Font size switch: large"),
+    tex(CAT_FORMAT, r"\Large", r"\Large ", "Font size switch: Large"),
+    tex(CAT_FORMAT, r"\LARGE", r"\LARGE ", "Font size switch: LARGE"),
+    tex(CAT_FORMAT, r"\huge", r"\huge ", "Font size switch: huge"),
+    tex(CAT_FORMAT, r"\Huge", r"\Huge ", "Font size switch: Huge"),
+    // 3. Lists, Quotes & Alignment (10)
+    tex(
+        CAT_LISTS,
+        "itemize",
+        "\\begin{itemize}\n  \\item \n\\end{itemize}",
+        "Bulleted list environment",
+    ),
+    tex(
+        CAT_LISTS,
+        "enumerate",
+        "\\begin{enumerate}\n  \\item \n\\end{enumerate}",
+        "Numbered list environment",
+    ),
+    tex(
+        CAT_LISTS,
+        "description",
+        "\\begin{description}\n  \\item[Term] \n\\end{description}",
+        "Definition list with bold term labels",
+    ),
+    tex(
+        CAT_LISTS,
+        r"\item",
+        r"\item ",
+        "List entry inside itemize/enumerate/description",
+    ),
+    tex(
+        CAT_LISTS,
+        r"\begin{center}...\end{center}",
+        "\\begin{center}\n  \n\\end{center}",
+        "Center-aligned paragraph/content block",
+    ),
+    tex(
+        CAT_LISTS,
+        r"\begin{flushleft}...\end{flushleft}",
+        "\\begin{flushleft}\n  \n\\end{flushleft}",
+        "Left-aligned ragged-right block",
+    ),
+    tex(
+        CAT_LISTS,
+        r"\begin{flushright}...\end{flushright}",
+        "\\begin{flushright}\n  \n\\end{flushright}",
+        "Right-aligned ragged-left block",
+    ),
+    tex(
+        CAT_LISTS,
+        r"\begin{quote}...\end{quote}",
+        "\\begin{quote}\n  \n\\end{quote}",
+        "Indented block quotation",
+    ),
+    tex(
+        CAT_LISTS,
+        r"\begin{verbatim}...\end{verbatim}",
+        "\\begin{verbatim}\n\n\\end{verbatim}",
+        "Preformatted literal monospace block",
+    ),
+    tex(
+        CAT_LISTS,
+        r"\begin{minipage}{...}...\end{minipage}",
+        "\\begin{minipage}{0.48\\linewidth}\n  \n\\end{minipage}",
+        "Fixed-width subpage box for side-by-side layouts",
+    ),
+    // 4. Page, Line Breaks & Spacing (22)
+    tex(
+        CAT_BREAKS,
+        r"\\",
+        r"\\",
+        "Break current line or table/align row",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\newline",
+        r"\newline",
+        "Break line inside paragraph text without new paragraph indent",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\linebreak",
+        r"\linebreak",
+        "Force justified line break stretching remaining words",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\newpage",
+        r"\newpage",
+        "End current page immediately without vertical stretch",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\clearpage",
+        r"\clearpage",
+        "Flush all pending floats/tables and start a new page",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\cleardoublepage",
+        r"\cleardoublepage",
+        "Flush floats and advance to next odd (right-hand) page",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\pagebreak",
+        r"\pagebreak",
+        "Force page break stretching vertical space cleanly",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\nopagebreak",
+        r"\nopagebreak",
+        "Discourage page break right after current paragraph/heading",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\noindent",
+        r"\noindent ",
+        "Suppress first-line indentation for this paragraph",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\indent",
+        r"\indent ",
+        "Restore normal paragraph indentation",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\hspace{}",
+        r"\hspace{1em}",
+        "Insert explicit horizontal space",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\vspace{}",
+        r"\vspace{1em}",
+        "Insert explicit vertical space",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\hfill",
+        r"\hfill",
+        "Stretchable horizontal spring space pushing neighbors apart",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\vfill",
+        r"\vfill",
+        "Stretchable vertical spring space filling page height",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\smallskip",
+        r"\smallskip",
+        "Small standard vertical paragraph gap",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\medskip",
+        r"\medskip",
+        "Medium standard vertical paragraph gap",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\bigskip",
+        r"\bigskip",
+        "Large standard vertical paragraph gap",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\quad",
+        r"\quad",
+        "Horizontal space equal to 1em",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\qquad",
+        r"\qquad",
+        "Double horizontal space equal to 2em",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\pagenumbering{roman|arabic}",
+        r"\pagenumbering{arabic}",
+        "Set page numbering style (arabic, roman, Roman, alph, Alph)",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\pagestyle{plain|empty|headings}",
+        r"\pagestyle{plain}",
+        "Set running header/footer style for subsequent pages",
+    ),
+    tex(
+        CAT_BREAKS,
+        r"\thispagestyle{empty}",
+        r"\thispagestyle{empty}",
+        "Suppress headers and page numbers on current page only",
+    ),
+    // 5. Math Environments & Operators (24)
+    tex(CAT_MATH, "$ ... $", "$  $", "Inline math expression"),
+    tex(
+        CAT_MATH,
+        r"\[ ... \]",
+        "\\[\n  \n\\]",
+        "Unnumbered display math block",
+    ),
+    tex(
+        CAT_MATH,
+        "equation",
+        "\\begin{equation}\n  \n\\end{equation}",
+        "Numbered single display equation",
+    ),
+    tex(
+        CAT_MATH,
+        "align",
+        "\\begin{align}\n  a &= b \\\\\n  c &= d\n\\end{align}",
+        "Multi-line equations aligned on & (requires amsmath)",
+    ),
+    tex(
+        CAT_MATH,
+        "gather",
+        "\\begin{gather}\n  \n\\end{gather}",
+        "Centered multi-line equations without alignment (amsmath)",
+    ),
+    tex(
+        CAT_MATH,
+        "cases",
+        "\\begin{cases}\n  a & \\text{if } x > 0 \\\\\n  b & \\text{otherwise}\n\\end{cases}",
+        "Piecewise function braces inside math mode (amsmath)",
+    ),
+    tex(
+        CAT_MATH,
+        "matrix",
+        "\\begin{matrix}\n  a & b \\\\\n  c & d\n\\end{matrix}",
+        "Unbracketed matrix inside math mode (amsmath)",
+    ),
+    tex(
+        CAT_MATH,
+        "pmatrix",
+        "\\begin{pmatrix}\n  a & b \\\\\n  c & d\n\\end{pmatrix}",
+        "Parenthesized matrix inside math mode (amsmath)",
+    ),
+    tex(
+        CAT_MATH,
+        "bmatrix",
+        "\\begin{bmatrix}\n  a & b \\\\\n  c & d\n\\end{bmatrix}",
+        "Square-bracketed matrix inside math mode (amsmath)",
+    ),
+    tex(
+        CAT_MATH,
+        r"\frac{a}{b}",
+        r"\frac{}{}",
+        "Display/inline fraction",
+    ),
+    tex(
+        CAT_MATH,
+        r"\sqrt[n]{x}",
+        r"\sqrt{}",
+        "Square root (or nth root with optional [n])",
+    ),
+    tex(
+        CAT_MATH,
+        r"\sum_{i=1}^{n}",
+        r"\sum_{i=1}^{n} ",
+        "Summation operator with lower and upper limits",
+    ),
+    tex(
+        CAT_MATH,
+        r"\prod_{i=1}^{n}",
+        r"\prod_{i=1}^{n} ",
+        "Product operator with lower and upper limits",
+    ),
+    tex(
+        CAT_MATH,
+        r"\int_{a}^{b}",
+        r"\int_{a}^{b} ",
+        "Definite integral with bounds",
+    ),
+    tex(
+        CAT_MATH,
+        r"\lim_{x \to \infty}",
+        r"\lim_{x \to \infty} ",
+        "Limit operator",
+    ),
+    tex(
+        CAT_MATH,
+        r"\left( ... \right)",
+        r"\left(  \right)",
+        "Auto-sizing delimiter pair matching enclosed height",
+    ),
+    tex(
+        CAT_MATH,
+        r"\text{}",
+        r"\text{}",
+        "Upright normal text inside math mode (amsmath)",
+    ),
+    tex(
+        CAT_MATH,
+        r"\mathbb{}",
+        r"\mathbb{R}",
+        "Blackboard bold font (amssymb/amsfonts, e.g. R, N, Z)",
+    ),
+    tex(
+        CAT_MATH,
+        r"\mathcal{}",
+        r"\mathcal{L}",
+        "Calligraphic math script font",
+    ),
+    tex(
+        CAT_MATH,
+        r"\mathbf{}",
+        r"\mathbf{}",
+        "Upright bold math symbol",
+    ),
+    tex(
+        CAT_MATH,
+        r"\hat{}",
+        r"\hat{}",
+        "Circumflex accent over math symbol",
+    ),
+    tex(
+        CAT_MATH,
+        r"\bar{}",
+        r"\bar{}",
+        "Short overbar accent over math symbol",
+    ),
+    tex(
+        CAT_MATH,
+        r"\vec{}",
+        r"\vec{}",
+        "Vector arrow over math symbol",
+    ),
+    tex(
+        CAT_MATH,
+        r"\overline{}",
+        r"\overline{}",
+        "Wide horizontal bar over math expression",
+    ),
+    // 6. Greek Letters & Common Symbols (35)
+    tex(CAT_SYMBOLS, r"\alpha", r"\alpha", "Greek lowercase alpha"),
+    tex(CAT_SYMBOLS, r"\beta", r"\beta", "Greek lowercase beta"),
+    tex(CAT_SYMBOLS, r"\gamma", r"\gamma", "Greek lowercase gamma"),
+    tex(CAT_SYMBOLS, r"\delta", r"\delta", "Greek lowercase delta"),
+    tex(
+        CAT_SYMBOLS,
+        r"\epsilon",
+        r"\epsilon",
+        "Greek lowercase epsilon",
+    ),
+    tex(CAT_SYMBOLS, r"\theta", r"\theta", "Greek lowercase theta"),
+    tex(
+        CAT_SYMBOLS,
+        r"\lambda",
+        r"\lambda",
+        "Greek lowercase lambda",
+    ),
+    tex(CAT_SYMBOLS, r"\mu", r"\mu", "Greek lowercase mu"),
+    tex(CAT_SYMBOLS, r"\pi", r"\pi", "Greek lowercase pi"),
+    tex(CAT_SYMBOLS, r"\sigma", r"\sigma", "Greek lowercase sigma"),
+    tex(CAT_SYMBOLS, r"\omega", r"\omega", "Greek lowercase omega"),
+    tex(CAT_SYMBOLS, r"\Delta", r"\Delta", "Greek uppercase Delta"),
+    tex(CAT_SYMBOLS, r"\Sigma", r"\Sigma", "Greek uppercase Sigma"),
+    tex(CAT_SYMBOLS, r"\Omega", r"\Omega", "Greek uppercase Omega"),
+    tex(
+        CAT_SYMBOLS,
+        r"\cdot",
+        r"\cdot",
+        "Centered multiplication dot",
+    ),
+    tex(
+        CAT_SYMBOLS,
+        r"\times",
+        r"\times",
+        "Cross / Cartesian product symbol",
+    ),
+    tex(CAT_SYMBOLS, r"\pm", r"\pm", "Plus-minus sign"),
+    tex(CAT_SYMBOLS, r"\leq", r"\leq", "Less than or equal to"),
+    tex(CAT_SYMBOLS, r"\geq", r"\geq", "Greater than or equal to"),
+    tex(CAT_SYMBOLS, r"\neq", r"\neq", "Not equal to"),
+    tex(
+        CAT_SYMBOLS,
+        r"\approx",
+        r"\approx",
+        "Approximately equal to",
+    ),
+    tex(
+        CAT_SYMBOLS,
+        r"\equiv",
+        r"\equiv",
+        "Identical / congruent to",
+    ),
+    tex(CAT_SYMBOLS, r"\infty", r"\infty", "Infinity symbol"),
+    tex(
+        CAT_SYMBOLS,
+        r"\partial",
+        r"\partial",
+        "Partial derivative operator",
+    ),
+    tex(
+        CAT_SYMBOLS,
+        r"\nabla",
+        r"\nabla",
+        "Nabla / gradient operator",
+    ),
+    tex(CAT_SYMBOLS, r"\in", r"\in", "Set membership (element of)"),
+    tex(CAT_SYMBOLS, r"\notin", r"\notin", "Not an element of set"),
+    tex(
+        CAT_SYMBOLS,
+        r"\subset",
+        r"\subset",
+        "Strict subset relation",
+    ),
+    tex(CAT_SYMBOLS, r"\cup", r"\cup", "Set union"),
+    tex(CAT_SYMBOLS, r"\cap", r"\cap", "Set intersection"),
+    tex(
+        CAT_SYMBOLS,
+        r"\forall",
+        r"\forall",
+        "Universal quantifier (for all)",
+    ),
+    tex(
+        CAT_SYMBOLS,
+        r"\exists",
+        r"\exists",
+        "Existential quantifier (there exists)",
+    ),
+    tex(
+        CAT_SYMBOLS,
+        r"\rightarrow",
+        r"\rightarrow",
+        "Right arrow (maps to / approaches)",
+    ),
+    tex(
+        CAT_SYMBOLS,
+        r"\Rightarrow",
+        r"\Rightarrow",
+        "Double right arrow (implies)",
+    ),
+    tex(
+        CAT_SYMBOLS,
+        r"\leftrightarrow",
+        r"\leftrightarrow",
+        "Bidirectional arrow",
+    ),
+    // 7. Figures, Tables & Floats (13)
+    tex(
+        CAT_FLOATS,
+        "figure",
+        "\\begin{figure}[htbp]\n  \\centering\n  \\includegraphics[width=0.8\\linewidth]{}\n  \\caption{}\n  \\label{fig:}\n\\end{figure}",
+        "Floating figure container with image, caption, and label",
+    ),
+    tex(
+        CAT_FLOATS,
+        "table",
+        "\\begin{table}[htbp]\n  \\centering\n  \\caption{}\n  \\label{tab:}\n  \\begin{tabular}{ll}\n    \\hline\n    A & B \\\\\n    \\hline\n  \\end{tabular}\n\\end{table}",
+        "Floating table container with caption, label, and tabular grid",
+    ),
+    tex(
+        CAT_FLOATS,
+        "tabular",
+        "\\begin{tabular}{ll}\n  Col 1 & Col 2 \\\\\n  Val 1 & Val 2\n\\end{tabular}",
+        "Column-aligned table grid (l, c, r, or p{width} columns)",
+    ),
+    tex(
+        CAT_FLOATS,
+        r"\includegraphics[width=0.8\linewidth]{}",
+        r"\includegraphics[width=0.8\linewidth]{}",
+        "Embed image scaled relative to line width (graphicx)",
+    ),
+    tex(
+        CAT_FLOATS,
+        r"\caption{}",
+        r"\caption{}",
+        "Add numbered float caption",
+    ),
+    tex(
+        CAT_FLOATS,
+        r"\centering",
+        r"\centering",
+        "Center content inside figure/table without extra vertical spacing",
+    ),
+    tex(
+        CAT_FLOATS,
+        r"\hline",
+        r"\hline",
+        "Full horizontal rule across tabular columns",
+    ),
+    tex(
+        CAT_FLOATS,
+        r"\cline{i-j}",
+        r"\cline{1-2}",
+        "Partial horizontal rule spanning columns i through j",
+    ),
+    tex(
+        CAT_FLOATS,
+        r"\multicolumn{n}{align}{}",
+        r"\multicolumn{2}{c}{}",
+        "Merge n horizontal cells with custom column alignment",
+    ),
+    tex(
+        CAT_FLOATS,
+        r"\multirow{n}{*}{}",
+        r"\multirow{2}{*}{}",
+        "Span n vertical rows in tabular (requires multirow package)",
+    ),
+    tex(
+        CAT_FLOATS,
+        r"\toprule",
+        r"\toprule",
+        "Publication-quality top table rule (requires booktabs)",
+    ),
+    tex(
+        CAT_FLOATS,
+        r"\midrule",
+        r"\midrule",
+        "Publication-quality header separator rule (booktabs)",
+    ),
+    tex(
+        CAT_FLOATS,
+        r"\bottomrule",
+        r"\bottomrule",
+        "Publication-quality bottom table rule (booktabs)",
+    ),
+    // 8. References, Citations & Links (12)
+    tex(
+        CAT_REFS,
+        r"\label{}",
+        r"\label{}",
+        "Define cross-reference anchor for section, figure, table, or equation",
+    ),
+    tex(
+        CAT_REFS,
+        r"\ref{}",
+        r"\ref{}",
+        "Insert number of a labeled anchor",
+    ),
+    tex(
+        CAT_REFS,
+        r"\pageref{}",
+        r"\pageref{}",
+        "Insert page number containing a labeled anchor",
+    ),
+    tex(
+        CAT_REFS,
+        r"\eqref{}",
+        r"\eqref{}",
+        "Insert parenthesized equation number (requires amsmath)",
+    ),
+    tex(
+        CAT_REFS,
+        r"\cite{}",
+        r"\cite{}",
+        "Cite BibTeX/bibliography key",
+    ),
+    tex(
+        CAT_REFS,
+        r"\citep{}",
+        r"\citep{}",
+        "Parenthetical author-year citation (requires natbib)",
+    ),
+    tex(
+        CAT_REFS,
+        r"\citet{}",
+        r"\citet{}",
+        "Textual author (year) citation (requires natbib)",
+    ),
+    tex(
+        CAT_REFS,
+        r"\nocite{*}",
+        r"\nocite{*}",
+        "Include uncited entries (or all with *) in bibliography",
+    ),
+    tex(
+        CAT_REFS,
+        r"\bibliography{}",
+        r"\bibliography{refs}",
+        "Load one or more .bib files and render bibliography",
+    ),
+    tex(
+        CAT_REFS,
+        r"\bibliographystyle{}",
+        r"\bibliographystyle{plain}",
+        "Select BibTeX formatting style (plain, unsrt, alpha, ieeetr)",
+    ),
+    tex(
+        CAT_REFS,
+        r"\url{}",
+        r"\url{}",
+        "Format clickable verbatim URL (requires url or hyperref)",
+    ),
+    tex(
+        CAT_REFS,
+        r"\href{url}{text}",
+        r"\href{}{}",
+        "Create clickable hyperlink with custom label text (hyperref)",
+    ),
+    // 9. Macros & Preamble Utilities (6)
+    tex(
+        CAT_MACROS,
+        r"\newcommand{\cmd}[n]{}",
+        r"\newcommand{\cmd}[1]{}",
+        "Define new reusable LaTeX command with optional argument count",
+    ),
+    tex(
+        CAT_MACROS,
+        r"\renewcommand{\cmd}{}",
+        r"\renewcommand{\cmd}{}",
+        "Override an existing LaTeX command or macro",
+    ),
+    tex(
+        CAT_MACROS,
+        r"\setlength{}{}",
+        r"\setlength{\parindent}{0pt}",
+        "Set a length register (e.g. \\parindent, \\parskip)",
+    ),
+    tex(
+        CAT_MACROS,
+        r"\setcounter{}{}",
+        r"\setcounter{section}{0}",
+        "Set a LaTeX counter (section, page, equation, figure)",
+    ),
+    tex(
+        CAT_MACROS,
+        r"\addcontentsline{}{}{}",
+        r"\addcontentsline{toc}{section}{}",
+        "Add manual entry to Table of Contents, LOF, or LOT",
+    ),
+    tex(
+        CAT_MACROS,
+        r"\graphicspath{{...}}",
+        r"\graphicspath{{images/}}",
+        "Configure default image search folder(s) for \\includegraphics",
+    ),
+    // 10. TeXIDE CLI Commands (6)
+    cli("texide", "texide", "Launch TeXIDE GUI in Split mode"),
+    cli(
+        "texide main.tex",
+        "texide main.tex",
+        "Open main.tex or a project directory in Split mode",
+    ),
+    cli(
+        "texide --view main.tex",
+        "texide --view main.tex",
+        "Launch directly in Viewer-Only mode and build PDF",
+    ),
+    cli(
+        "texide convert main.tex",
+        "texide convert main.tex",
+        "Headless LaTeX-to-PDF build (pdflatex) with zero GTK4/display",
+    ),
+    cli(
+        "texide convert main.tex --engine xelatex -o out.pdf",
+        "texide convert main.tex --engine xelatex -o out.pdf",
+        "Headless convert selecting engine and custom PDF output path",
+    ),
+    cli(
+        "texide convert main.tex --keep-build",
+        "texide convert main.tex --keep-build",
+        "Retain temporary .build/ artifacts after headless conversion",
+    ),
+];

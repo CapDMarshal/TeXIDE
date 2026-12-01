@@ -415,11 +415,18 @@ fn extract_completion_candidates(resp: CompletionResponse) -> Vec<CompletionCand
 
     raw_items
         .into_iter()
-        .take(40)
-        .map(|item| CompletionCandidate {
-            label: item.label,
-            detail: item.detail,
-            insert_text: item.insert_text,
+        .take(250)
+        .map(|item| {
+            let insert_text = item.insert_text.or(match item.text_edit {
+                Some(lsp_types::CompletionTextEdit::Edit(edit)) => Some(edit.new_text),
+                Some(lsp_types::CompletionTextEdit::InsertAndReplace(edit)) => Some(edit.new_text),
+                None => None,
+            });
+            CompletionCandidate {
+                label: item.label,
+                detail: item.detail,
+                insert_text,
+            }
         })
         .collect()
 }
