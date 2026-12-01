@@ -1,6 +1,6 @@
 [package]
 name = "texide"
-version = "0.1.0"
+version = "0.2.1"
 edition = "2024"
 description = "Lightweight, 100% offline, keyboard-first 3-in-1 LaTeX Editor, HiDPI PDF Viewer, and PDF Converter"
 license = "MIT"

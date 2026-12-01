@@ -1,14 +1,14 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0"
+  #define MyAppVersion "0.2.1"
 #endif
 #ifndef MyStageDir
-  #define MyStageDir "..\..\dist\texide-v0.1.0-x86_64-windows"
+  #define MyStageDir "..\..\dist\texide-v0.2.1-x86_64-windows"
 #endif
 #ifndef MyOutputDir
   #define MyOutputDir "..\..\dist"
 #endif
 #ifndef MyOutputBaseFilename
-  #define MyOutputBaseFilename "TeXIDE-v0.1.0-x86_64-setup"
+  #define MyOutputBaseFilename "TeXIDE-v0.2.1-x86_64-setup"
 #endif
 
 [Setup]
