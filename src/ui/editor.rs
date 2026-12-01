@@ -102,10 +102,15 @@ impl EditorPane {
         let completion_list = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::Single)
             .activate_on_single_click(true)
+            .hexpand(true)
             .build();
         let completion_scroll = gtk4::ScrolledWindow::builder()
             .min_content_width(260)
-            .max_content_height(220)
+            .max_content_width(420)
+            .min_content_height(120)
+            .max_content_height(240)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .child(&completion_list)
@@ -113,6 +118,7 @@ impl EditorPane {
         let completion_popover = gtk4::Popover::builder()
             .autohide(true)
             .has_arrow(false)
+            .position(gtk4::PositionType::Bottom)
             .child(&completion_scroll)
             .build();
         completion_popover.set_parent(&view);
@@ -449,24 +455,32 @@ impl EditorPane {
                 .label(&item.label)
                 .xalign(0.0)
                 .hexpand(true)
+                .ellipsize(gtk4::pango::EllipsizeMode::End)
                 .css_classes(["monospace"])
                 .build();
             let row_box = gtk4::Box::builder()
                 .orientation(gtk4::Orientation::Horizontal)
-                .spacing(8)
+                .spacing(12)
                 .margin_start(8)
                 .margin_end(8)
-                .margin_top(3)
-                .margin_bottom(3)
+                .margin_top(4)
+                .margin_bottom(4)
+                .hexpand(true)
                 .build();
             row_box.append(&label);
 
-            if let Some(ref detail) = item.detail {
+            if let Some(detail) = item
+                .detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 let detail_lbl = gtk4::Label::builder()
                     .label(detail)
                     .xalign(1.0)
                     .css_classes(["caption", "dim-label"])
                     .ellipsize(gtk4::pango::EllipsizeMode::End)
+                    .max_width_chars(24)
                     .build();
                 row_box.append(&detail_lbl);
             }
@@ -488,9 +502,9 @@ impl EditorPane {
         self.completion_popover
             .set_pointing_to(Some(&gtk4::gdk::Rectangle::new(
                 wx,
-                wy + loc.height(),
+                wy,
                 1,
-                1,
+                loc.height().max(1),
             )));
         self.completion_popover.popup();
     }

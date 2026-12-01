@@ -240,12 +240,30 @@ mod tests {
 
     #[test]
     fn encodes_spaces_symbols_and_unicode_in_file_uri() {
-        let path = Path::new("/tmp/My Paper #1/résumé 100%.pdf");
-        let uri = path_to_file_uri(path).expect("encode file uri");
         assert_eq!(
-            uri,
+            format_file_uri_from_str("/tmp/My Paper #1/résumé 100%.pdf"),
             "file:///tmp/My%20Paper%20%231/r%C3%A9sum%C3%A9%20100%25.pdf"
         );
+
+        #[cfg(not(windows))]
+        {
+            let path = Path::new("/tmp/My Paper #1/résumé 100%.pdf");
+            let uri = path_to_file_uri(path).expect("encode file uri");
+            assert_eq!(
+                uri,
+                "file:///tmp/My%20Paper%20%231/r%C3%A9sum%C3%A9%20100%25.pdf"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            let path = Path::new(r"C:\tmp\My Paper #1\résumé 100%.pdf");
+            let uri = path_to_file_uri(path).expect("encode file uri");
+            assert_eq!(
+                uri,
+                "file:///C:/tmp/My%20Paper%20%231/r%C3%A9sum%C3%A9%20100%25.pdf"
+            );
+        }
     }
 
     #[test]

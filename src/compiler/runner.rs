@@ -114,6 +114,9 @@ pub async fn run_build(
     cancel: CancellationToken,
 ) -> Result<BuildResult, CompilerError> {
     let started = Instant::now();
+    if cancel.is_cancelled() {
+        return Err(CompilerError::Cancelled);
+    }
     let (root_dir, args) = build_latexmk_args(request)?;
 
     let out_dir = if Path::new(&request.build_dir_name).is_absolute() {
@@ -122,6 +125,10 @@ pub async fn run_build(
         root_dir.join(&request.build_dir_name)
     };
     tokio::fs::create_dir_all(&out_dir).await?;
+
+    if cancel.is_cancelled() {
+        return Err(CompilerError::Cancelled);
+    }
 
     let mut cmd = Command::new("latexmk");
     configure_background_command(&mut cmd);
