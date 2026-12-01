@@ -225,12 +225,65 @@ pub async fn run_build(
     })
 }
 
-/// Applies platform-specific flags for background subprocesses (`CREATE_NO_WINDOW` on Windows).
+/// Discovers bundled TeX Live and LSP toolchain directories relative to the TeXIDE install root
+/// (`<install_dir>\bin\texide.exe` -> `<install_dir>\toolchain\texlive\bin\windows` and `<install_dir>\toolchain\bin`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn discover_bundled_toolchain_dirs(exe_path: &Path) -> Vec<PathBuf> {
+    let Some(exe_parent) = exe_path.parent() else {
+        return Vec::new();
+    };
+    let install_dir = if exe_parent
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("bin"))
+    {
+        exe_parent.parent().unwrap_or(exe_parent)
+    } else {
+        exe_parent
+    };
+
+    let candidates = [
+        install_dir
+            .join("toolchain")
+            .join("texlive")
+            .join("bin")
+            .join("windows"),
+        install_dir.join("toolchain").join("bin"),
+    ];
+    candidates.into_iter().filter(|p| p.is_dir()).collect()
+}
+
+/// Prepends `prepend_dirs` ahead of any existing `PATH` entries using platform path separators.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn build_prepended_path(
+    prepend_dirs: &[PathBuf],
+    existing_path: Option<&std::ffi::OsStr>,
+) -> Option<std::ffi::OsString> {
+    if prepend_dirs.is_empty() {
+        return None;
+    }
+    let mut combined: Vec<PathBuf> = prepend_dirs.to_vec();
+    if let Some(sys_path) = existing_path {
+        combined.extend(std::env::split_paths(sys_path).filter(|p| !p.as_os_str().is_empty()));
+    }
+    std::env::join_paths(combined).ok()
+}
+
+/// Applies Windows console suppression (`CREATE_NO_WINDOW`) and prepends any bundled TinyTeX /
+/// `texlab` directories to child `PATH` while preserving existing system tools.
 pub fn configure_background_command(cmd: &mut Command) {
     #[cfg(windows)]
     {
         // CREATE_NO_WINDOW (0x0800_0000) prevents flashing console windows during GUI builds/LSP.
         cmd.creation_flags(0x0800_0000);
+        if let Ok(exe_path) = std::env::current_exe() {
+            let bundled = discover_bundled_toolchain_dirs(&exe_path);
+            if let Some(new_path) =
+                build_prepended_path(&bundled, std::env::var_os("PATH").as_deref())
+            {
+                cmd.env("PATH", new_path);
+            }
+        }
     }
     #[cfg(not(windows))]
     {
@@ -642,5 +695,45 @@ mod tests {
         let res = export_pdf(&missing, &dest_pdf).await;
         assert!(matches!(res, Err(CompilerError::ExportFailed { .. })));
         assert!(!dest_pdf.exists());
+    }
+
+    #[test]
+    fn discovers_bundled_toolchain_dirs_and_prepends_to_path() {
+        let temp = TempDirGuard::new("toolchain");
+        let bin_dir = temp.path.join("bin");
+        let exe_path = bin_dir.join("texide.exe");
+        std::fs::create_dir_all(&bin_dir).expect("mkdir bin");
+        std::fs::write(&exe_path, b"").expect("touch exe");
+
+        // No bundled dirs initially -> empty discovery and unchanged PATH.
+        assert!(discover_bundled_toolchain_dirs(&exe_path).is_empty());
+        assert!(build_prepended_path(&[], Some(std::ffi::OsStr::new("/usr/bin"))).is_none());
+
+        let texlive_bin = temp
+            .path
+            .join("toolchain")
+            .join("texlive")
+            .join("bin")
+            .join("windows");
+        let tools_bin = temp.path.join("toolchain").join("bin");
+        std::fs::create_dir_all(&texlive_bin).expect("mkdir texlive bin");
+        std::fs::create_dir_all(&tools_bin).expect("mkdir tools bin");
+
+        let found = discover_bundled_toolchain_dirs(&exe_path);
+        assert_eq!(found, vec![texlive_bin.clone(), tools_bin.clone()]);
+
+        let sys_dirs = [temp.path.join("sys1"), temp.path.join("sys2")];
+        let sys_path = std::env::join_paths(&sys_dirs).expect("join sys paths");
+        let combined = build_prepended_path(&found, Some(&sys_path)).expect("prepend paths");
+        let split: Vec<PathBuf> = std::env::split_paths(&combined).collect();
+        assert_eq!(
+            split,
+            vec![
+                texlive_bin,
+                tools_bin,
+                sys_dirs[0].clone(),
+                sys_dirs[1].clone()
+            ]
+        );
     }
 }

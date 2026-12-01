@@ -10,6 +10,7 @@ use crate::app::config::AppConfig;
 use crate::app::events::{AppCommand, AppEvent};
 use crate::app::state::{AppState, BuildStatus, CompilerEngine, LayoutMode};
 use crate::app::worker::is_compilable_project_file;
+use crate::compiler::log_parser::{Diagnostic, DiagnosticSeverity};
 use crate::compiler::runner::BuildRequest;
 use crate::synctex::bridge::{SyncTexForwardRequest, SyncTexInverseRequest};
 use crate::ui::diagnostics::DiagnosticsPanel;
@@ -1040,14 +1041,23 @@ impl MainWindow {
                     "Build timed out after {timeout_secs}s and was terminated"
                 ));
             }
-            AppEvent::BuildFailedToSpawn { build_id, reason } => {
-                let is_stale = {
+            AppEvent::BuildFailedToSpawn {
+                build_id,
+                reason,
+                missing_binary,
+            } => {
+                let (is_stale, diag_file) = {
                     let mut st = self.state.borrow_mut();
                     if build_id < st.active_build_id {
-                        true
+                        (true, PathBuf::new())
                     } else {
                         st.build_status = BuildStatus::Failed { error_count: 1 };
-                        false
+                        let file = st
+                            .root_tex
+                            .clone()
+                            .or_else(|| st.active_file.clone())
+                            .unwrap_or_else(|| PathBuf::from("latexmk"));
+                        (false, file)
                     }
                 };
                 if is_stale {
@@ -1055,7 +1065,28 @@ impl MainWindow {
                 }
                 self.build_spinner.set_spinning(false);
                 self.build_spinner.set_visible(false);
-                self.set_status(&format!("Build error: {reason}"));
+
+                let status_text = if let Some(ref bin) = missing_binary {
+                    format!("Build failed: {bin} not found")
+                } else {
+                    format!("Build failed: {reason}")
+                };
+                let diag_msg = if let Some(bin) = missing_binary {
+                    format!(
+                        "'{bin}' was not found on PATH. Install TeX Live or MiKTeX (with Strawberry Perl), or install the Full Windows Installer (setup.exe) which bundles TinyTeX."
+                    )
+                } else {
+                    reason
+                };
+                let (errors, warnings) = self.diagnostics.set_diagnostics(&[Diagnostic {
+                    file: diag_file,
+                    line: 0,
+                    severity: DiagnosticSeverity::Error,
+                    message: diag_msg,
+                }]);
+                self.update_diagnostics_badge(errors, warnings);
+                self.diagnostics.set_visible(true);
+                self.set_status(&status_text);
             }
             AppEvent::ExportFinished { destination_pdf } => {
                 self.set_status(&format!("Exported PDF to {}", destination_pdf.display()));

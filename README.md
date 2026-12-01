@@ -91,9 +91,8 @@ sudo dnf install gtk4-devel gtksourceview5-devel poppler-glib-devel pkgconf-pkg-
 ```
 
 ### Windows (`x86_64`)
-Prebuilt Windows releases bundle GTK4, GtkSourceView 5, and Poppler DLLs. You only need a local TeX distribution:
-- Install **TeX Live for Windows** (includes `latexmk` and `synctex`) or **MiKTeX** + **Strawberry Perl** (required by `latexmk`).
-- *(Optional)* Install [`texlab`](https://github.com/latex-lsp/texlab) on your `PATH` for LSP completions and diagnostics.
+- **`TeXIDE-vX.Y.Z-x86_64-setup.exe` (Recommended Full Offline Installer):** Bundles GTK4, GtkSourceView 5, Poppler, **TinyTeX** (`latexmk`, `pdflatex`, `xelatex`, `lualatex`, `synctex`, and core LaTeX/thesis packages), and **`texlab`**—zero external TeX installation required.
+- **`texide-vX.Y.Z-x86_64-windows.zip` (Lite Portable):** Lightweight archive bundling only TeXIDE + GTK4/Poppler DLLs for systems that already have **TeX Live** or **MiKTeX** (+ Strawberry Perl for `latexmk`) installed.
 
 ---
 
@@ -101,8 +100,8 @@ Prebuilt Windows releases bundle GTK4, GtkSourceView 5, and Poppler DLLs. You on
 
 ### Windows Installer or Portable ZIP
 Download either release artifact from [GitHub Releases](https://github.com/CapDMarshal/TeXIDE/releases):
-- **Installer:** `TeXIDE-vX.Y.Z-x86_64-setup.exe` (per-user install without admin rights, optional Start Menu shortcut, `PATH` entry, and `.tex` file association)
-- **Portable:** `texide-vX.Y.Z-x86_64-windows.zip` (extract anywhere and run `bin\texide.exe`)
+- **Full Offline Installer (`TeXIDE-vX.Y.Z-x86_64-setup.exe`, Recommended):** Per-user install without admin rights including TinyTeX + `texlab`, optional Start Menu shortcut, `PATH` entry, and `.tex` file association. Works offline right after install.
+- **Lite Portable (`texide-vX.Y.Z-x86_64-windows.zip`):** Extract anywhere and run `bin\texide.exe` (uses your existing system TeX Live / MiKTeX installation on `PATH`).
 
 ### Linux Prebuilt Release Tarball (Recommended — No Rust Required)
 Download `texide-vX.Y.Z-x86_64-linux-gnu.tar.gz` and `SHA256SUMS` from [GitHub Releases](https://github.com/CapDMarshal/TeXIDE/releases), verify the checksum, and run the bundled installer:

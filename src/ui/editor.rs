@@ -938,6 +938,63 @@ impl Default for EditorPane {
     }
 }
 
+/// Applies OS theme preference (`AppsUseLightTheme` on Windows) to GTK4 settings at startup.
+pub fn apply_system_theme_preference() {
+    #[cfg(windows)]
+    {
+        if std::env::var_os("GTK_THEME").is_none()
+            && let Some(is_dark) = query_windows_apps_prefer_dark()
+            && let Some(settings) = gtk4::Settings::default()
+        {
+            settings.set_gtk_application_prefer_dark_theme(is_dark);
+        }
+    }
+}
+
+/// Parses `reg query ... /v AppsUseLightTheme` stdout and returns `Some(is_dark)`.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn parse_apps_use_light_theme(reg_stdout: &str) -> Option<bool> {
+    for line in reg_stdout.lines() {
+        if !line.contains("AppsUseLightTheme") {
+            continue;
+        }
+        let token = line.split_whitespace().last()?;
+        let val = if let Some(hex) = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"))
+        {
+            u32::from_str_radix(hex, 16).ok()?
+        } else {
+            token.parse::<u32>().ok()?
+        };
+        return Some(val == 0);
+    }
+    None
+}
+
+#[cfg(windows)]
+fn query_windows_apps_prefer_dark() -> Option<bool> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let output = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "/v",
+            "AppsUseLightTheme",
+        ])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    parse_apps_use_light_theme(&stdout)
+}
+
 fn prefers_dark_mode() -> bool {
     if let Some(settings) = gtk4::Settings::default() {
         if settings.is_gtk_application_prefer_dark_theme() {
@@ -954,6 +1011,11 @@ fn prefers_dark_mode() -> bool {
         && gtk_theme_env.to_ascii_lowercase().contains("dark")
     {
         return true;
+    }
+
+    #[cfg(windows)]
+    if let Some(is_dark) = query_windows_apps_prefer_dark() {
+        return is_dark;
     }
 
     // Safely inspect desktop portal / GSettings schema without panicking if absent.
@@ -1164,5 +1226,16 @@ mod tests {
             labels_page,
             vec!["pageref", "pagebreak", "PageStyle", "newpage"]
         );
+    }
+
+    #[test]
+    fn parses_windows_apps_use_light_theme_registry_output() {
+        let dark_out = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\r\n    AppsUseLightTheme    REG_DWORD    0x0\r\n\r\n";
+        assert_eq!(parse_apps_use_light_theme(dark_out), Some(true));
+
+        let light_out = "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize\n    AppsUseLightTheme    REG_DWORD    0x1\n";
+        assert_eq!(parse_apps_use_light_theme(light_out), Some(false));
+
+        assert_eq!(parse_apps_use_light_theme("ERROR: not found"), None);
     }
 }

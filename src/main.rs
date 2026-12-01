@@ -102,6 +102,7 @@ fn main() -> ExitCode {
     let config_cell = std::cell::RefCell::new(Some((config, config_warning)));
     application.connect_activate(move |app| {
         gtk4::Window::set_default_icon_name(APP_ID);
+        ui::editor::apply_system_theme_preference();
         if let Some(display) = gtk4::gdk::Display::default() {
             let local_icons = std::path::Path::new("assets/icons");
             if local_icons.is_dir() {

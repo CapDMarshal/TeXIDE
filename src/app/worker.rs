@@ -84,11 +84,21 @@ pub async fn run_worker(
                                         })
                                         .await;
                                 }
+                                Err(CompilerError::MissingBinary(bin)) => {
+                                    let _ = tx
+                                        .send(AppEvent::BuildFailedToSpawn {
+                                            build_id,
+                                            reason: format!("{bin} not found"),
+                                            missing_binary: Some(bin),
+                                        })
+                                        .await;
+                                }
                                 Err(err) => {
                                     let _ = tx
                                         .send(AppEvent::BuildFailedToSpawn {
                                             build_id,
                                             reason: err.to_string(),
+                                            missing_binary: None,
                                         })
                                         .await;
                                 }

@@ -1,14 +1,14 @@
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.1"
+  #define MyAppVersion "0.2.2"
 #endif
 #ifndef MyStageDir
-  #define MyStageDir "..\..\dist\texide-v0.2.1-x86_64-windows"
+  #define MyStageDir "..\..\dist\texide-v0.2.2-x86_64-windows"
 #endif
 #ifndef MyOutputDir
   #define MyOutputDir "..\..\dist"
 #endif
 #ifndef MyOutputBaseFilename
-  #define MyOutputBaseFilename "TeXIDE-v0.2.1-x86_64-setup"
+  #define MyOutputBaseFilename "TeXIDE-v0.2.2-x86_64-setup"
 #endif
 
 [Setup]
@@ -27,7 +27,7 @@ OutputDir={#MyOutputDir}
 OutputBaseFilename={#MyOutputBaseFilename}
 SetupIconFile=..\..\assets\icon.ico
 UninstallDisplayIcon={app}\bin\texide.exe
-Compression=lzma2
+Compression=lzma2/normal
 SolidCompression=yes
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
@@ -44,7 +44,7 @@ Name: "addtopath"; Description: "Add TeXIDE to user PATH (enables 'texide' in Po
 Name: "associate_tex"; Description: "Associate .tex files with TeXIDE"; GroupDescription: "System Integration:"; Flags: unchecked
 
 [Files]
-Source: "{#MyStageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MyStageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\TeXIDE"; Filename: "{app}\bin\texide.exe"; IconFilename: "{app}\icon.ico"

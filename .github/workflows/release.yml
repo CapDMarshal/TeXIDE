@@ -139,13 +139,127 @@ jobs:
 
           (cd dist && zip -r "${STAGE}.zip" "$STAGE")
 
+      - name: Stage TinyTeX and texlab for Full Windows Installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = "${{ github.ref_name }}"
+          $baseStage = (Resolve-Path "dist\texide-$tag-x86_64-windows").Path
+          $fullStage = Join-Path (Resolve-Path "dist").Path "texide-$tag-x86_64-windows-full"
+          if (Test-Path $fullStage) { Remove-Item -Recurse -Force $fullStage }
+          Copy-Item -Path $baseStage -Destination $fullStage -Recurse
+
+          $tmpDir = Join-Path $env:RUNNER_TEMP "texide-toolchain"
+          if (Test-Path $tmpDir) { Remove-Item -Recurse -Force $tmpDir }
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+
+          # 1. Download and extract TinyTeX-1 Windows bundle
+          $tinyPrimary = "https://github.com/rstudio/tinytex-releases/releases/download/daily/TinyTeX-1-windows.exe"
+          $tinyArchive = Join-Path $tmpDir "TinyTeX-1-windows.exe"
+
+          Write-Host "Downloading TinyTeX-1 Windows bundle..."
+          curl.exe -fSL --retry 5 --retry-delay 10 -o $tinyArchive $tinyPrimary
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "Primary daily TinyTeX download failed; querying latest tagged release..."
+            $latestRel = Invoke-RestMethod "https://api.github.com/repos/rstudio/tinytex-releases/releases/latest"
+            $fallbackAsset = $latestRel.assets | Where-Object { $_.name -match '^TinyTeX-1-windows.*\.exe$' } | Select-Object -First 1
+            if (-not $fallbackAsset) { throw "No TinyTeX-1 Windows asset found in latest release" }
+            curl.exe -fSL --retry 5 --retry-delay 10 -o $tinyArchive $fallbackAsset.browser_download_url
+            if ($LASTEXITCODE -ne 0) { throw "Failed to download TinyTeX-1 Windows bundle" }
+          }
+
+          $tinyExtract = Join-Path $tmpDir "tiny-extract"
+          New-Item -ItemType Directory -Force -Path $tinyExtract | Out-Null
+          $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
+          if ($sevenZip) {
+            & $sevenZip.Source x $tinyArchive "-o$tinyExtract" -y | Out-Null
+          }
+          if (-not (Test-Path (Join-Path $tinyExtract "TinyTeX\bin\windows")) -and -not (Test-Path (Join-Path $tinyExtract "bin\windows"))) {
+            Write-Warning "7z extraction incomplete or absent; running SFX extract..."
+            Push-Location $tinyExtract
+            & $tinyArchive -y
+            $sfxCode = $LASTEXITCODE
+            Pop-Location
+            if ($sfxCode -ne 0) { throw "Failed to extract TinyTeX-1-windows.exe" }
+          }
+
+          $texliveDir = Join-Path $fullStage "toolchain\texlive"
+          if (Test-Path $texliveDir) { Remove-Item -Recurse -Force $texliveDir }
+          New-Item -ItemType Directory -Force -Path (Split-Path $texliveDir) | Out-Null
+          if (Test-Path (Join-Path $tinyExtract "TinyTeX\bin\windows")) {
+            Move-Item -Path (Join-Path $tinyExtract "TinyTeX") -Destination $texliveDir
+          } elseif (Test-Path (Join-Path $tinyExtract "bin\windows")) {
+            Move-Item -Path $tinyExtract -Destination $texliveDir
+          } else {
+            throw "Unexpected TinyTeX directory layout under $tinyExtract"
+          }
+
+          # Flatten nested TinyTeX\ if present so binaries sit strictly at toolchain\texlive\bin\windows
+          $nestedTiny = Join-Path $texliveDir "TinyTeX"
+          if (Test-Path (Join-Path $nestedTiny "bin\windows")) {
+            Get-ChildItem -Path $nestedTiny -Force | Move-Item -Destination $texliveDir -Force
+            Remove-Item -Path $nestedTiny -Recurse -Force
+          }
+
+          # 2. Configure CTAN mirror and install common LaTeX + thesis packages
+          $tinyBin = Join-Path $texliveDir "bin\windows"
+          $tlmgr = Join-Path $tinyBin "tlmgr.bat"
+          if (-not (Test-Path $tlmgr)) { throw "Missing $tlmgr" }
+          if (-not (Test-Path (Join-Path $tinyBin "latexmk.exe"))) {
+            throw "Missing expected TinyTeX launcher at $tinyBin\latexmk.exe"
+          }
+          $env:PATH = "$tinyBin;$env:PATH"
+
+          & $tlmgr option repository https://mirror.ctan.org/systems/texlive/tlnet
+          if ($LASTEXITCODE -ne 0) { throw "tlmgr option repository failed" }
+
+          & $tlmgr update --self
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "tlmgr update --self exited with $LASTEXITCODE; continuing..."
+          }
+
+          $packages = @(
+            "latexmk", "synctex", "babel-indonesian", "geometry", "fancyhdr",
+            "booktabs", "hyperref", "multirow", "caption", "graphics", "tools",
+            "amsmath", "setspace", "titlesec", "tocloft", "xcolor", "enumitem",
+            "float", "listings", "url"
+          )
+          & $tlmgr install @packages
+          if ($LASTEXITCODE -ne 0) { throw "tlmgr install failed" }
+
+          & $tlmgr postaction install script xetex
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "tlmgr xetex script postaction exited with $LASTEXITCODE"
+          }
+
+          foreach ($reqExe in @("latexmk.exe", "pdflatex.exe", "xelatex.exe", "lualatex.exe", "synctex.exe")) {
+            if (-not (Test-Path (Join-Path $tinyBin $reqExe))) {
+              throw "Expected bundled TeX binary missing: $tinyBin\$reqExe"
+            }
+          }
+
+          # 3. Download and extract latest Windows x86_64 texlab.exe
+          $toolsBin = Join-Path $fullStage "toolchain\bin"
+          New-Item -ItemType Directory -Force -Path $toolsBin | Out-Null
+          $texlabZip = Join-Path $tmpDir "texlab-x86_64-windows.zip"
+          $texlabUrl = "https://github.com/latex-lsp/texlab/releases/latest/download/texlab-x86_64-windows.zip"
+          Write-Host "Downloading texlab from $texlabUrl..."
+          curl.exe -fSL --retry 5 --retry-delay 10 -o $texlabZip $texlabUrl
+          if ($LASTEXITCODE -ne 0) { throw "Failed to download texlab-x86_64-windows.zip" }
+
+          $texlabExtract = Join-Path $tmpDir "texlab-extract"
+          Expand-Archive -Path $texlabZip -DestinationPath $texlabExtract -Force
+          $texlabExe = Get-ChildItem -Path $texlabExtract -Filter "texlab.exe" -Recurse | Select-Object -First 1
+          if (-not $texlabExe) { throw "texlab.exe not found inside $texlabZip" }
+          Copy-Item -Path $texlabExe.FullName -Destination (Join-Path $toolsBin "texlab.exe") -Force
+
       - name: Build Windows Inno Setup installer
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
           $ver = $tag.TrimStart('v')
-          if ($ver -notmatch '^\d+\.\d+\.\d+') { $ver = "0.1.0" }
-          $stageDir = (Resolve-Path "dist\texide-$tag-x86_64-windows").Path
+          if ($ver -notmatch '^\d+\.\d+\.\d+') { $ver = "0.2.2" }
+          $stageDir = (Resolve-Path "dist\texide-$tag-x86_64-windows-full").Path
           $outDir = (Resolve-Path "dist").Path
           $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { $iscc = "iscc" }

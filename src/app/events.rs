@@ -69,7 +69,11 @@ pub enum AppEvent {
     /// Signals that a build exceeded its configured timeout and was terminated.
     BuildTimedOut { build_id: u64, timeout_secs: u64 },
     /// Signals that spawning or configuring `latexmk` failed.
-    BuildFailedToSpawn { build_id: u64, reason: String },
+    BuildFailedToSpawn {
+        build_id: u64,
+        reason: String,
+        missing_binary: Option<String>,
+    },
     /// Signals that an asynchronous PDF export completed cleanly.
     ExportFinished { destination_pdf: PathBuf },
     /// Signals that an asynchronous PDF export failed.
